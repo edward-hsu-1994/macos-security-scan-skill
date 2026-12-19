@@ -62,19 +62,31 @@ exposes interactive UI tools, use them to improve visibility and interaction
     `done` / `skipped`) as you progress.
 - **Interactive Choice / Question Card Tool** (e.g., `ask_question`,
   `AskUserQuestion`, or similar multiple-choice prompt tools):
-  - **Before or during the scan (only when genuinely ambiguous)**: If the user
-    expresses privacy concerns (choosing between `standard` vs.
-    `--strict-privacy`), or if a flagged artifact warrants choosing a targeted
-    follow-up (`--file`, `--around`, or `--verbose`), present a concise
-    multiple-choice card instead of guessing. Do **not** add an unnecessary
-    confirmation prompt before a routine scan.
-  - **After delivering the report**: Present an interactive choice card with
-    tailored, read-only-first next actions based on the actual findings (e.g.,
-    investigating a specific flagged item's timeline, running a 30-day /
-    verbose pass, reviewing remediation steps for a flagged item, addressing a
-    hygiene note, or finishing with no changes).
+  - **Before the scan (only when privacy mode is genuinely ambiguous)**: If the
+    user explicitly expresses privacy concerns without picking a mode, ask
+    between `standard` vs. `--strict-privacy`. Do **not** add a confirmation
+    prompt before a routine scan.
+  - **Do NOT ask about next steps right after `scan.py` finishes**: Never call
+    the choice tool to ask what to investigate or remediate before the user has
+    actually seen the full Scan Report. Complete targeted read-only follow-ups
+    automatically when needed for triage, render the full report first, and
+    only then ask about next steps.
+  - **After the full report has been rendered to the user**: Present an
+    interactive choice card with tailored, read-only-first next actions based on
+    the actual findings (e.g., investigating a specific flagged item's timeline,
+    running a 30-day / verbose pass, reviewing remediation steps for a flagged
+    item, addressing a hygiene note, or finishing with no changes). If the host
+    tool blocks streaming the preceding text, include the options as plain text
+    at the end of the report instead.
   - Never treat selecting a follow-up inspection as permission to delete files
     or stop services—remediation still requires explicit confirmation.
+- **Inline Interactive HTML Visuals (Preferred When Supported)**:
+  - If the host environment supports inline interactive HTML rendering (e.g.,
+    Orca Chat Visuals via `ORCA_CHAT_SCRATCH_DIR`), **prefer** delivering the
+    Scan Report as an inline HTML page (with KPI summary cards, baseline table,
+    triaged findings, and collapsible low-risk details) rather than plain
+    Markdown alone. Fall back to the Markdown Scan Report Template when
+    inline HTML is unavailable.
 
 ## Procedure
 
@@ -218,15 +230,23 @@ clickable `[basename](file:///absolute/path)` links). Follow this structure:
 3. **Optional Hardening**: `<e.g., grant Full Disk Access for deeper ~/Library coverage, fix relative $PATH entry, re-sign/reinstall broken vendor bundle, etc.>`
 ```
 
-### 4. Offer Interactive Next Steps
+### 4. Offer Interactive Next Steps (Only After the Report Is Shown)
 
 Do **not** execute any remediation until the user explicitly confirms.
 
-- If the host environment provides an **interactive choice / question card tool**
-  (such as `ask_question`), invoke it after presenting the report so the user
-  can pick their preferred follow-up in one click (tailored to the actual
-  findings, e.g., *Done — no further action (Recommended when clean)*,
-  *Inspect timeline around a flagged item*, *Run deeper 30-day / verbose scan*,
-  or *Walk through remediation steps for specific items*).
-- If no interactive choice tool is available, list those same 2–4 concise
-  follow-up options in plain text at the end of the report.
+- **Strict order**: Output the complete Section 3 Scan Report to the user
+  **first** so they can review all findings, baseline status, and timeline
+  context. **Never** invoke `ask_question` / `AskUserQuestion` immediately
+  after `scan.py` returns, in place of the report, or before the report text is
+  visible to the user.
+- After the full report has been output:
+  - If the host environment provides an **interactive choice / question card
+    tool** (such as `ask_question`) that lets the already-output report remain
+    visible, invoke it in a follow-up turn/step so the user can pick their
+    preferred next action in one click (tailored to the actual findings, e.g.,
+    *Done — no further action (Recommended when clean)*, *Inspect timeline
+    around a flagged item*, *Run deeper 30-day / verbose scan*, or *Walk through
+    remediation steps for specific items*).
+  - If no interactive choice tool is available—or if calling it would block or
+    hide the report before the user sees it—list those same 2–4 concise
+    follow-up options in plain text at the end of the report.
