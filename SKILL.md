@@ -66,21 +66,17 @@ exposes interactive UI tools, use them to improve visibility and interaction
     user explicitly expresses privacy concerns without picking a mode, ask
     between `standard` vs. `--strict-privacy`. Do **not** add a confirmation
     prompt before a routine scan.
-  - **Do NOT ask about next steps right after `scan.py` finishes**: Complete
-    targeted read-only follow-ups automatically when needed for triage, and
-    produce the full Scan Report before asking what to do next.
-  - **MUST use the tool when available**: Once the report is ready (HTML
-    visual generated or Markdown report written), invoke the interactive choice
-    tool to present tailored, read-only-first next actions based on the actual
-    findings (e.g., finishing with no changes, running a 30-day / verbose pass,
-    inspecting a flagged item's timeline, or reviewing hardening/remediation
-    steps). Do **not** silently fall back to a plain-text bullet list when the
-    host exposes an interactive choice tool.
-    - Include a 1–2 line verdict and finding-count summary inside the prompt or
-      form context (e.g., a `<p>` block in an HTML `ask` form) so the user can
-      decide even if the host pauses final-text streaming until submission.
-    - Fall back to plain-text options **only** when no interactive choice tool
-      exists in the host environment.
+  - **Never block the report behind a prompt**: Complete targeted read-only
+    follow-ups and deliver the full rendered report (inline HTML visual embed
+    directive or Markdown report) **before** prompting for next steps. Because
+    tools like `ask` block the turn until submitted—and pause rendering of the
+    final reply (including `::orca-visual{...}` embeds)—do **NOT** call a
+    blocking interactive choice tool in the same turn that generates or delivers
+    the report.
+  - Use a blocking interactive choice tool **only** when (a) asking for privacy
+    mode before scanning, (b) the user asks for an interactive follow-up menu
+    after already seeing the report, or (c) confirming a specific remediation
+    action before executing it.
   - Never treat selecting a follow-up inspection as permission to delete files
     or stop services—remediation still requires explicit confirmation.
 - **Inline Interactive HTML Visuals (Preferred When Supported)**:
@@ -95,11 +91,11 @@ exposes interactive UI tools, use them to improve visibility and interaction
     or clean baselines).
   - **Do NOT duplicate the report in Markdown text**: After embedding the HTML
     report, write only a 1–2 sentence lead-in (verdict, finding counts, and
-    zero-secret confirmation). Never repeat the baseline table, findings list,
-    or timeline in plain text. Present next steps via the interactive choice
-    tool when available (plain-text options only if no such tool exists). Fall
-    back to the Markdown Scan Report Template only when inline HTML is
-    unavailable.
+    zero-secret confirmation) plus 2–4 concise, read-only-first next-step
+    options in plain text below the embed. Never repeat the baseline table,
+    findings list, or timeline in plain text, and do **NOT** call a blocking
+    prompt tool (`ask`) before the user sees the embed. Fall back to the
+    Markdown Scan Report Template only when inline HTML is unavailable.
 
 ## Procedure
 
@@ -249,27 +245,22 @@ alongside the embed). Otherwise, output this Markdown structure directly:
 3. **Optional Hardening**: `<e.g., grant Full Disk Access for deeper ~/Library coverage, fix relative $PATH entry, re-sign/reinstall broken vendor bundle, etc.>`
 ```
 
-### 4. Offer Interactive Next Steps (After the Report Is Ready)
+### 4. Offer Next Steps (After the Report Is Rendered)
 
 Do **not** execute any remediation until the user explicitly confirms.
 
-- **Strict order**: Complete triage and produce the full Section 3 Scan Report
-  **first** (write the HTML report file when inline HTML is supported, or
-  prepare the Markdown report). **Never** invoke `ask` / `ask_question` /
-  `AskUserQuestion` immediately after `scan.py` returns or in place of the
-  report.
-- **Always use the interactive choice tool when available**:
-  - Do **not** skip the tool or fall back to plain-text bullet options just
-    because a tool is blocking or because the turn is about to end (an agent
-    cannot start a separate "follow-up turn" on its own after replying).
-  - Call the host's interactive choice tool (`ask`, `ask_question`,
-    `AskUserQuestion`, etc.) with 2–4 tailored, read-only-first options based
-    on the actual findings (e.g., *Done — no further action (Recommended when
-    clean)*, *Inspect timeline around a flagged item*, *Run deeper 30-day /
-    verbose scan*, *Review hardening/remediation steps*).
-  - Include a brief 1–2 line verdict + finding-count summary inside the tool
-    prompt/form (and mention the report is attached/shown) so the user has
-    decision context even if the tool blocks before the final reply renders.
-  - Only if the host environment has **no** interactive choice tool at all,
-    append those 2–4 concise follow-up options as plain text at the end of the
-    report.
+- **Strict order (report first, choices second)**: Always finish rendering the
+  full Section 3 Scan Report in the reply first—when using inline HTML (e.g.,
+  Orca Chat Visuals), write the HTML file and emit the embed directive (e.g.,
+  `::orca-visual{file="..." title="..."}`) in the final assistant message so
+  the user actually sees the report immediately.
+- **Do NOT block delivery with `ask` / `ask_question` / `AskUserQuestion`**:
+  Writing the HTML file does **not** display it; blocking choice tools stall
+  the turn before the embed or Markdown report renders. Append 2–4 tailored,
+  read-only-first follow-up options as plain text right below the report
+  (e.g., *Done — no further action*, *Inspect timeline around a flagged item*,
+  *Run deeper 30-day / verbose scan*, *Review hardening/remediation steps*).
+- **When to use an interactive choice tool**: Only in a **subsequent** turn
+  after the report has already been shown (e.g., if the user wants to pick
+  among follow-up checks or must explicitly confirm remediation actions), or
+  before scanning if privacy mode is genuinely ambiguous.
