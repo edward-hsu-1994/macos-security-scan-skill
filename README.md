@@ -15,7 +15,7 @@
 
 ---
 
-A read-only, secret-safe Antigravity Skill and standalone CLI triage script (`v2.1`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers) and developer / AI-agent supply-chain tampering.
+A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v2.2`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers) and developer / AI-agent supply-chain tampering.
 
 ## Why a Script + Skill?
 
@@ -32,7 +32,7 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-
 1. **Tier 1 — Credential Stores (Never Opened, Symlink-Aware)**
    `is_sensitive_path()` resolves symlinks first and blocks `open()` on SSH, AWS, GPG, kube, Docker, Azure, gcloud, GitHub CLI, 1Password/op, cloud CLIs (`doctl`, `fly`, `wrangler`, `vercel`, `netlify`, `supabase`, `stripe`, `ngrok`, `rclone`), keychains, cookies, Safari/Chrome/Brave/Edge/Arc/Firefox profiles, password managers, crypto wallets, `.env*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.boto`, `.s3cfg`, `auth.json`, `*credentials*`, `*secret*`, `.pass`, `.username`, `*.pem`, `*.key`, `*.p12`, `*.kdbx`, and `/etc/kcpassword`. Only `lstat` metadata is inspected.
 2. **Tier 2 — Mixed Configs (In-Memory Structural Parse + Redaction)**
-   Files that may incidentally contain secrets (shell rc files, shell history, LaunchD plists/scripts, Git config, AI agent / MCP configs, process arguments) only emit allowlisted structural fields (`EnvironmentVariables` keys only, MCP `command`/`args`/sanitized `url` without `env` or `headers`, variable names only for plaintext rc exports). Free text passes through multi-layer redaction (known token prefixes, `KEY=VALUE`, CLI flags, positional password commands like `dscl -authonly` / `security -w` / `curl -u`, URL userinfo & query tokens, and high-entropy token scrubbing).
+   Files that may incidentally contain secrets (shell rc files, shell history, LaunchD plists/scripts, Git config, AI agent / MCP configs, process arguments) only emit allowlisted structural fields (`EnvironmentVariables` keys only, MCP `command`/`args`/sanitized `url` without `env` or `headers`, variable names only for plaintext rc exports). Free text passes through multi-layer `redact()` scrubbing (known token prefixes, `KEY=VALUE`, CLI flags, positional password commands like `dscl -authonly` / `security -w` / `curl -u`, URL userinfo & query tokens, and high-entropy token scrubbing).
 3. **`--strict-privacy` Mode**
    Skips all Tier-2 text reads and process arguments entirely, running purely on filesystem metadata, code signatures, and binary magic bytes.
 4. **No Secret-Dumping Subprocesses or Prompts**
@@ -50,12 +50,20 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-
 
 | Check | What Is Audited |
 | :--- | :--- |
-| **0. Baseline & Coverage** | SIP, Gatekeeper, FileVault, Application Firewall, XProtect version, Full Disk Access detection, auto-login (`kcpassword` existence), `/Library/Managed Preferences` forced browser policies |
+| **0. Baseline & Coverage** | SIP, Gatekeeper, FileVault, Application Firewall, XProtect version, Full Disk Access detection, auto-login (`kcpassword` existence), `/Library/Managed Preferences` forced browser policies (extensions / proxy / search-engine hijacks) |
 | **1. Persistence** | LaunchDaemons & LaunchAgents (hidden plists, user-writable root services, `DYLD_*` injection, `ProgramArguments`, Apple impersonation, script `exec` target verification, safe `launchctl` state), app-bundled `SMAppService` plists & LoginItems, `PrivilegedHelperTools`, LoginHook/LogoutHook, StartupItems, `crontab`, user/system shell rc files + sourced files (`alias` hijacks, `DYLD_*`, background hidden payloads) |
 | **2. Implants & Staging** | Known stealer dotfiles in `~` (metadata only), hidden executables & risky symlinks in `~`, loose executables in `~/Library` & `~/Library/Application Support`, depth-3 scan of `/private/tmp`, `/private/var/tmp`, `/Users/Shared` for binaries, scripts, `.app` bundles, and copied browser/keychain/wallet data (`Login Data`, `Cookies`, `key4.db`, `wallet.dat`) |
 | **3. Running Processes** | Processes running from temp dirs, `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden paths without trusted signatures; live `osascript` password dialogs, `dscl -authonly`, `curl` archive uploads, keychain dumps |
 | **4. Toolchain & AI Agents** | Timestamped `zsh` / `bash` / `fish` history (ClickFix `pbpaste \| sh`, `base64 -d \| sh`, reverse shells, quarantine bypasses, `curl \| sh`), `$PATH` hygiene & shadowing of protected commands (`sudo`, `ssh`, `security`, etc.), dev tool `codesign` + notarization + Homebrew `INSTALL_RECEIPT.json` verification + unmanaged script wrapper detection, Git global hooks / `fsmonitor` / credential helpers, Claude / Codex / Cursor / Gemini / Antigravity / VS Code hooks & MCP configs |
 | **5. Timeline** | Recent (14-day) persistence & installer `QuarantineEventsV2` summary, plus automatic `±30m` filesystem + shell history + `QuarantineEventsV2` timeline on `HIGH` findings (or manual `--around` / `--file`) |
+
+## Report Delivery & Optional Host UI
+
+The skill works in any terminal or AI client using the structured Markdown report template in [`SKILL.md`](./SKILL.md), and automatically takes advantage of richer host UI tools when available:
+
+- **Live progress checklist** — tracks scan, triage, and report-delivery steps when supported by the host.
+- **Inline interactive HTML report** — preferred when supported (for example, Orca Chat Visuals), using [`report-example.html`](./report-example.html) strictly as a layout reference and adapting sections to actual findings without duplicating the report in Markdown text.
+- **Non-blocking delivery** — never calls blocking interactive choice tools (`ask`, `ask_question`, `AskUserQuestion`) in the same turn that generates or renders the report; appends 2–4 read-only-first next-step options in plain text below the report, reserving blocking prompts for ambiguous pre-scan privacy mode, post-report follow-up turns, or remediation confirmation.
 
 ## Directory Structure
 
@@ -64,13 +72,15 @@ macos-security-scan-skill/
 ├── assets/
 │   ├── wordmark.svg          # Light-mode wordmark
 │   └── wordmark-dark.svg     # Dark-mode wordmark
-├── SKILL.md                  # AI Skill instructions, report template & zero-secret rules
+├── SKILL.md                  # AI Skill instructions, report template, host UI rules & zero-secret rules
+├── report-example.html       # Anonymized inline HTML report layout example
 ├── scripts/
 │   └── scan.py               # Read-only macOS triage script (Python 3.8+ stdlib only)
 ├── tests/
 │   └── test_scan.py          # 40 unit tests & AST file-access privacy audit
-├── README.md
-└── README.zh-TW.md
+├── LICENSE                   # MIT License
+├── README.md                 # English documentation
+└── README.zh-TW.md           # Traditional Chinese documentation
 ```
 
 ## Manual Usage
@@ -88,6 +98,12 @@ python3 scripts/scan.py --verbose
 # Structured JSON output
 python3 scripts/scan.py --format json
 
+# Widen the recent persistence/download window (default: 14 days)
+python3 scripts/scan.py --since-days 30
+
+# Skip automatic ±30m timeline expansion on HIGH findings
+python3 scripts/scan.py --no-auto-timeline
+
 # Targeted timeline + QuarantineEventsV2 lookup around a timestamp or file
 python3 scripts/scan.py --around "2026-12-19 10:30:00" --window 30
 python3 scripts/scan.py --file ~/.somefile
@@ -96,10 +112,14 @@ python3 scripts/scan.py --file ~/.somefile
 python3 -m unittest discover -s tests -v
 ```
 
-## Global Installation (Antigravity)
+## Global Installation
 
-Symlink this repository into your global Antigravity skills directory:
+Works in any AI client that supports the `SKILL.md` convention. Symlink this repository into your client's global skills directory:
 
 ```bash
+# Shared agent skills directory
+ln -s ~/SourceCodes/macos-security-scan-skill ~/.agents/skills/macos-security-scan
+
+# Antigravity
 ln -s ~/SourceCodes/macos-security-scan-skill ~/.gemini/config/skills/macos-security-scan
 ```

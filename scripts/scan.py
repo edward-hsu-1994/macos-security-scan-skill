@@ -74,7 +74,7 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 
 def _resolve_target_user() -> tuple:

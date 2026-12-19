@@ -15,7 +15,7 @@
 
 ---
 
-一套只讀、嚴格防洩密的 Antigravity Skill 與獨立 CLI 初篩腳本（`v2.1`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）以及開發者與 AI Agent 工具鏈的供應鏈竄改風險。
+一套只讀、嚴格防洩密的 AI Agent Skill 與獨立 CLI 初篩腳本（`v2.2`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）以及開發者與 AI Agent 工具鏈的供應鏈竄改風險。
 
 ## 為什麼採用「腳本 + Skill」架構？
 
@@ -54,8 +54,16 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
 | **1. 持久化常駐機制** | LaunchDaemons 與 LaunchAgents（隱藏 plist、非 root 可寫入權限、`DYLD_*` 注入、`ProgramArguments`、冒充 Apple 名稱、啟動腳本 `exec` 目標簽章驗證、安全的 `launchctl` 狀態摘要）、App 內建 `SMAppService` 與 LoginItems、`PrivilegedHelperTools`、LoginHook/LogoutHook、StartupItems、`crontab`、使用者與系統 Shell 啟動檔及其 `source` 的腳本（偵測 `alias` 劫持、`DYLD_*`、背景隱藏載荷） |
 | **2. 植入物與暫存外傳區** | 家目錄 `~` 已知竊密木馬檔名（僅看 metadata）、隱藏可執行檔與可疑符號連結、`~/Library` 與 `~/Library/Application Support` 頂層異常執行檔、深度 3 遞迴掃描 `/private/tmp`、`/private/var/tmp`、`/Users/Shared`（包含偵測被複製待外傳的 `Login Data`、`Cookies`、`key4.db`、`wallet.dat` 等檔案） |
 | **3. 執行中進程（Runtime）** | 從暫存區、`/Users/Shared`、掛載 DMG（`/Volumes/*`）或隱藏目錄執行且無信任簽章的進程；即時偵測 `osascript` 假密碼視窗、`dscl -authonly` 驗密、`curl` 壓縮檔上傳、Keychain 傾印指令 |
-| **4. 開發工具與 AI Agent** | 含時間戳的 `zsh` / `bash` / `fish` 指令歷史（ClickFix `pbpaste \| sh`、`base64 -d \| sh`、反向 Shell、解除隔離屬性、`curl \| sh`）、`$PATH` 衛生與關鍵指令（`sudo`、`ssh`、`security` 等）劫持偵測、開發工具 `codesign` + 公證驗證 + 未受管 Script Wrapper 偵測、Git 全域 hooks / `fsmonitor` / credential helper、以及 Claude / Codex / Cursor / Gemini / Antigravity / VS Code 的 hooks 與 MCP 設定 |
+| **4. 開發工具與 AI Agent** | 含時間戳的 `zsh` / `bash` / `fish` 指令歷史（ClickFix `pbpaste \| sh`、`base64 -d \| sh`、反向 Shell、解除隔離屬性、`curl \| sh`）、`$PATH` 衛生與關鍵指令（`sudo`、`ssh`、`security` 等）劫持偵測、開發工具 `codesign` + 公證驗證 + Homebrew `INSTALL_RECEIPT.json` 驗證 + 未受管 Script Wrapper 偵測、Git 全域 hooks / `fsmonitor` / credential helper、以及 Claude / Codex / Cursor / Gemini / Antigravity / VS Code 的 hooks 與 MCP 設定 |
 | **5. 時間軸與下載紀錄** | 預設整理近 14 天新增常駐項與安裝包下載來源（`QuarantineEventsV2`），發現 `HIGH` 異常時自動展開 `±30 分鐘` 檔案建立、指令紀錄與下載來源關聯時間軸（亦可手動指定 `--around` 或 `--file`） |
+
+## 報告呈現與可選 Host UI
+
+本 Skill 可在任何終端機或 AI 客戶端使用 [`SKILL.md`](./SKILL.md) 內的 Markdown 報告範本；若宿主環境提供互動 UI 工具，也會自動搭配使用：
+
+- **即時進度清單（Checklist）** — 在掃描、分診與報告交付階段更新進度狀態。
+- **內嵌互動 HTML 報告** — 若環境支援（例如 Orca Chat Visuals），優先輸出視覺化 HTML 報告，以 [`report-example.html`](./report-example.html) 作為版型參考並依實際發現動態調整區塊，不在純文字回覆中重複貼上完整報告。
+- **不阻塞報告交付** — 不在產出或顯示報告的同一回合呼叫會阻塞回合的互動選單工具（如 `ask`、`ask_question`、`AskUserQuestion`）；改在報告下方以純文字列出 2–4 個唯讀優先的下一步選項，僅在掃描前隱私模式不明確、後續追問回合或執行修復前確認時才呼叫。
 
 ## 目錄結構
 
@@ -65,10 +73,12 @@ macos-security-scan-skill/
 │   ├── wordmark.svg          # 淺色模式標題圖示
 │   └── wordmark-dark.svg     # 深色模式標題圖示
 ├── SKILL.md                  # AI Skill 操作指南、報告範本、UI 互動規範與防洩密規則
+├── report-example.html       # 匿名化內嵌 HTML 報告版型範例
 ├── scripts/
 │   └── scan.py               # 只讀 macOS 資安初篩腳本（僅依賴 Python 3.8+ 標準庫）
 ├── tests/
 │   └── test_scan.py          # 40 項單元測試與 AST 檔案存取隱私稽核
+├── LICENSE                   # MIT 授權條款
 ├── README.md                 # 英文版說明文件
 └── README.zh-TW.md           # 繁體中文版說明文件
 ```
@@ -88,6 +98,12 @@ python3 scripts/scan.py --verbose
 # 輸出結構化 JSON
 python3 scripts/scan.py --format json
 
+# 擴大近期常駐項與下載紀錄的檢視區間（預設 14 天）
+python3 scripts/scan.py --since-days 30
+
+# 關閉 HIGH 發現時的自動 ±30 分鐘時間軸展開
+python3 scripts/scan.py --no-auto-timeline
+
 # 針對特定時間點或檔案手動建立時間軸與 QuarantineEventsV2 關聯
 python3 scripts/scan.py --around "2026-12-19 10:30:00" --window 30
 python3 scripts/scan.py --file ~/.somefile
@@ -96,10 +112,14 @@ python3 scripts/scan.py --file ~/.somefile
 python3 -m unittest discover -s tests -v
 ```
 
-## 全域安裝（Antigravity）
+## 全域安裝
 
-將此 Repository 以符號連結方式安裝至全域 Antigravity Skills 目錄：
+適用於任何支援 `SKILL.md` 規範的 AI 客戶端，將此 Repository 以符號連結方式掛載至對應的全域 Skills 目錄即可：
 
 ```bash
+# 通用 Agent Skills 目錄
+ln -s ~/SourceCodes/macos-security-scan-skill ~/.agents/skills/macos-security-scan
+
+# Antigravity
 ln -s ~/SourceCodes/macos-security-scan-skill ~/.gemini/config/skills/macos-security-scan
 ```
