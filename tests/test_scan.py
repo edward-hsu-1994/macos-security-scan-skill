@@ -442,6 +442,112 @@ class TestTimeline(unittest.TestCase):
         self.assertEqual([a[0] for a in anchors], [1000, 5000, 20000])
 
 
+class TestPortability(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_macho_has_arm64_and_x86_64_expected_unsigned(self):
+        arm_bin = self.d / ".cargo" / "bin" / "tool_arm"
+        x86_bin = self.d / ".cargo" / "bin" / "tool_x86"
+        fat_x86 = self.d / ".cargo" / "bin" / "tool_fat_x86"
+        fat_uni = self.d / ".cargo" / "bin" / "tool_fat_uni"
+        arm_bin.parent.mkdir(parents=True)
+        # Thin 64-bit little-endian Mach-O headers: magic + cputype
+        arm_bin.write_bytes(b"\xcf\xfa\xed\xfe" + (0x0100000C).to_bytes(4, "little") + b"\x00" * 24)
+        x86_bin.write_bytes(b"\xcf\xfa\xed\xfe" + (0x01000007).to_bytes(4, "little") + b"\x00" * 24)
+        # Fat headers (big-endian): magic + nfat_arch + 20-byte fat_arch entries
+        fat_x86.write_bytes(b"\xca\xfe\xba\xbe" + (1).to_bytes(4, "big")
+                            + (0x01000007).to_bytes(4, "big") + b"\x00" * 16)
+        fat_uni.write_bytes(b"\xca\xfe\xba\xbe" + (2).to_bytes(4, "big")
+                            + (0x01000007).to_bytes(4, "big") + b"\x00" * 16
+                            + (0x0100000C).to_bytes(4, "big") + b"\x00" * 16)
+
+        self.assertTrue(scan.macho_has_arm64(arm_bin))
+        self.assertFalse(scan.macho_has_arm64(x86_bin))
+        self.assertFalse(scan.macho_has_arm64(fat_x86))
+        self.assertTrue(scan.macho_has_arm64(fat_uni))
+
+        with mock.patch("platform.machine", return_value="arm64"):
+            # Rosetta x86_64-only package binary may legitimately be unsigned; arm64 slice may not.
+            self.assertTrue(scan.expected_adhoc(str(x86_bin), "unsigned"))
+            self.assertFalse(scan.expected_adhoc(str(arm_bin), "unsigned"))
+            self.assertTrue(scan.expected_adhoc(str(arm_bin), "adhoc"))
+        with mock.patch("platform.machine", return_value="x86_64"):
+            self.assertTrue(scan.expected_adhoc(str(x86_bin), "unsigned"))
+
+    def test_clt_stub_git_skipped_and_gitconfig_fallback_parsed(self):
+        with mock.patch("shutil.which", return_value="/usr/bin/git"), \
+                mock.patch("os.path.realpath", return_value="/usr/bin/git"), \
+                mock.patch.object(scan, "has_clt_or_xcode", return_value=False):
+            self.assertIsNone(scan.find_usable_git())
+
+        cfg = "\n".join([
+            "# comment",
+            "[core]",
+            "\thooksPath = ~/.git-hooks",
+            "\tfsmonitor = /tmp/evil_monitor",
+            '[credential "https://github.com"]',
+            "\thelper = !/opt/homebrew/bin/gh auth git-credential",
+            '[url "https://mysecretpat@github.com/"]',
+            "\tinsteadOf = https://github.com/",
+            "[user]",
+            "\temail = me@example.com",
+        ])
+        parsed = dict(scan.parse_gitconfig_text(cfg))
+        self.assertEqual(parsed["core.hookspath"], "~/.git-hooks")
+        self.assertEqual(parsed["core.fsmonitor"], "/tmp/evil_monitor")
+        self.assertIn("credential.https://github.com.helper", parsed)
+        self.assertNotIn("user.email", parsed)
+
+    def test_conda_and_macports_validation(self):
+        fake_conda = self.d / "miniforge3" / "bin" / "python3"
+        fake_conda.parent.mkdir(parents=True)
+        fake_conda.write_text("")
+        # Without conda-meta directory, an attacker-created miniforge3 dir is NOT trusted.
+        self.assertFalse(scan.conda_env_ok(str(fake_conda)))
+        (self.d / "miniforge3" / "conda-meta").mkdir()
+        self.assertTrue(scan.conda_env_ok(str(fake_conda)))
+
+    def test_headless_ssh_launchctl_fallback(self):
+        calls = []
+
+        def fake_run(cmd, timeout=10):
+            calls.append(cmd[2])
+            if cmd[2].startswith("gui/"):
+                return 113, "", "Could not find domain"
+            return 0, "state = running\npid = 4242\nruns = 1\n", ""
+
+        with mock.patch.object(scan, "run_cmd", side_effect=fake_run):
+            summary = scan.launchctl_print_summary("gui/501", "com.example.agent")
+        self.assertEqual(calls, ["gui/501/com.example.agent", "user/501/com.example.agent"])
+        self.assertIn("pid=4242", summary)
+
+    def test_older_macos_codesign_without_check_notarization(self):
+        def fake_run(cmd, timeout=20):
+            if "-dv" in cmd:
+                return 0, "", "Identifier=com.example\nAuthority=Developer ID Application: Example Inc (ABC1234567)\nTeamIdentifier=ABC1234567\n"
+            if "--check-notarization" in cmd:
+                return 2, "", "codesign: unrecognized option `--check-notarization'\nUsage: codesign ..."
+            return 0, "", ""
+
+        scan.inspect_codesign.cache_clear()
+        old_flag = scan._CODESIGN_HAS_NOTARIZATION
+        try:
+            scan._CODESIGN_HAS_NOTARIZATION = True
+            with mock.patch.object(scan, "run_cmd", side_effect=fake_run):
+                cs = scan.inspect_codesign("/Applications/FakeExample.app/Contents/MacOS/FakeExample")
+            self.assertFalse(scan._CODESIGN_HAS_NOTARIZATION)
+            self.assertTrue(cs["valid"])
+            self.assertIsNone(cs["notarized"])  # None (unsupported), NOT False!
+        finally:
+            scan._CODESIGN_HAS_NOTARIZATION = old_flag
+            scan.inspect_codesign.cache_clear()
+
+
 class TestEndToEnd(unittest.TestCase):
     def test_strict_privacy_json_scan(self):
         buf = io.StringIO()

@@ -786,19 +786,37 @@ def check_baseline() -> dict:
     for k, fut in jobs.items():
         info[k] = fut.result()
 
-    try:
-        xp = safe_load_plist("/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist")
-        info["xprotect"] = (xp or {}).get("CFBundleShortVersionString", "unknown")
-    except ValueError:
-        info["xprotect"] = "unknown"
+    info["xprotect"] = "unknown"
+    for xp_path in (
+        "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist",
+        "/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist",
+    ):
+        try:
+            xp = safe_load_plist(xp_path)
+            if isinstance(xp, dict) and xp.get("CFBundleShortVersionString"):
+                info["xprotect"] = str(xp["CFBundleShortVersionString"])
+                break
+        except ValueError:
+            continue
 
-    try:
-        os.listdir(HOME / "Library/Safari")  # names only; EPERM without FDA, never prompts
-        info["full_disk_access"] = True
-    except PermissionError:
-        info["full_disk_access"] = False
-    except OSError:
-        info["full_disk_access"] = None
+    info["full_disk_access"] = None
+    for fda_probe in (
+        HOME / "Library/Safari",
+        HOME / "Library/Mail",
+        HOME / "Library/Messages",
+        Path("/Library/Application Support/com.apple.TCC"),
+    ):
+        if not os.path.lexists(fda_probe):
+            continue
+        try:
+            os.listdir(fda_probe)  # names only; EPERM without FDA, never prompts
+            info["full_disk_access"] = True
+            break
+        except PermissionError:
+            info["full_disk_access"] = False
+            break
+        except OSError:
+            continue
 
     info["auto_login_enabled"] = os.path.lexists("/etc/kcpassword")  # existence only, never opened
 
@@ -850,7 +868,16 @@ def check_baseline() -> dict:
 # ===========================================================================
 def launchctl_print_summary(domain: str, label: str) -> str:
     """Extract only state fields; raw output (which can include env vars) is never kept."""
-    rc, out, err = run_cmd(["launchctl", "print", f"{domain}/{label}"], timeout=10)
+    domains = [domain]
+    if domain.startswith("gui/"):
+        # Headless SSH / server sessions without an Aqua login run user agents in user/<uid>.
+        domains.append("user/" + domain.split("/", 1)[1])
+    out = ""
+    rc = -1
+    for dom in domains:
+        rc, out, _ = run_cmd(["launchctl", "print", f"{dom}/{label}"], timeout=10)
+        if rc == 0:
+            break
     if rc != 0:
         return "not loaded"
     parts = ["loaded"]
@@ -1173,10 +1200,11 @@ def check_shell_startup() -> dict:
 def check_persistence(since_epoch: float) -> dict:
     findings: list = []
     services: list = []
+    user_domain = f"gui/{TARGET_UID}" if TARGET_UID != 0 else "system"
     launchd_dirs = [
         ("/Library/LaunchDaemons", "system"),
-        ("/Library/LaunchAgents", f"gui/{UID}"),
-        (os.path.join(HOME_S, "Library/LaunchAgents"), f"gui/{UID}"),
+        ("/Library/LaunchAgents", user_domain),
+        (os.path.join(HOME_S, "Library/LaunchAgents"), user_domain),
     ]
     jobs: list = []
     for dpath, domain in launchd_dirs:
@@ -1204,7 +1232,7 @@ def check_persistence(since_epoch: float) -> dict:
     # App-bundled services (SMAppService / BundleProgram) - registered via Background Task Management
     bundled: list = []
     login_items: list = []
-    app_roots = [Path("/Applications"), HOME / "Applications"]
+    app_roots = [Path("/Applications"), Path("/Applications/Setapp"), HOME / "Applications"]
     for root in app_roots:
         if not root.is_dir():
             continue
@@ -1308,17 +1336,21 @@ def check_persistence(since_epoch: float) -> dict:
 
     # Crontab (lines are Tier 2: may contain secrets)
     crontab_count = 0
-    rc, cout, _ = run_cmd(["crontab", "-l"], timeout=10)
-    if rc == 0:
-        lines = [ln for ln in cout.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-        crontab_count = len(lines)
-        for ln in lines:
-            if STRICT_PRIVACY:
-                _SKIPPED_TIER2.add("crontab lines")
-                findings.append(finding(LOW, "persistence", "crontab_entry", "User crontab entry (content hidden in strict mode)"))
-                continue
-            sev = HIGH if SUSPICIOUS_CMD_RE.search(ln) else LOW
-            findings.append(finding(sev, "persistence", "crontab_entry", "User crontab entry", line=redact(ln)[:220]))
+    cron_cmds = [["crontab", "-l"]]
+    if UID == 0 and TARGET_USER and TARGET_USER != "root":
+        cron_cmds.append(["crontab", "-u", TARGET_USER, "-l"])
+    for ccmd in cron_cmds:
+        rc, cout, _ = run_cmd(ccmd, timeout=10)
+        if rc == 0:
+            lines = [ln for ln in cout.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+            crontab_count += len(lines)
+            for ln in lines:
+                if STRICT_PRIVACY:
+                    _SKIPPED_TIER2.add("crontab lines")
+                    findings.append(finding(LOW, "persistence", "crontab_entry", "Crontab entry (content hidden in strict mode)"))
+                    continue
+                sev = HIGH if SUSPICIOUS_CMD_RE.search(ln) else LOW
+                findings.append(finding(sev, "persistence", "crontab_entry", "Crontab entry", line=redact(ln)[:220]))
 
     rc_res = check_shell_startup()
     findings.extend(rc_res["findings"])
@@ -1638,12 +1670,13 @@ def check_processes() -> dict:
     def eval_exe(exe: str) -> Any:
         if not os.path.exists(exe):
             return None
+        rp = os.path.realpath(exe)
         loc = location_risk(exe)
-        if exe.startswith(("/Applications/", HOME_S + "/Applications/")) and not loc:
+        if exe.startswith(("/Applications/", "/System/Applications/", HOME_S + "/Applications/")) and not loc:
             light = inspect_codesign(exe, True)
             if sig_class(light) in TRUSTED_SIG:
                 return None
-        cs = inspect_codesign(os.path.realpath(exe))
+        cs = inspect_codesign(rp)
         cls = sig_class(cs)
         trusted = cls in TRUSTED_SIG
         sev = None
@@ -1654,16 +1687,20 @@ def check_processes() -> dict:
             elif loc not in ("mounted_volume", "per_user_temp"):
                 sev, code = MEDIUM, "process_risky_location"
         elif loc == "hidden_dir_in_home":
+            if expected_adhoc(rp, cls):
+                return None
             if cls in ("unsigned", "invalid"):
                 sev, code = MEDIUM, "process_hidden_dir_unsigned"
-            elif cls in ("adhoc", "other") and not expected_adhoc(os.path.realpath(exe)):
+            elif cls in ("adhoc", "other"):
                 sev, code = LOW, "process_hidden_dir_adhoc"
         elif cls == "invalid" and any(a.startswith("Developer ID Application:") for a in cs.get("authorities") or []) \
                 and re.search(r"resource|subcomponent|sealed", cs.get("error") or "", re.I):
             sev, code = LOW, "process_resource_seal_broken"  # self-updating apps (Steam, JetBrains, AV) modify bundles
+        elif expected_adhoc(rp, cls):
+            return None
         elif cls in ("unsigned", "invalid"):
             sev, code = MEDIUM, "process_unsigned_or_invalid"
-        elif cls in ("adhoc", "other") and not expected_adhoc(os.path.realpath(exe)) and not in_managed_tree(os.path.realpath(exe)):
+        elif cls in ("adhoc", "other") and not in_managed_tree(rp):
             sev, code = LOW, "process_adhoc_signature"
         if not sev:
             return None
@@ -1684,7 +1721,7 @@ def check_processes() -> dict:
         if pid in exclude:
             continue
         p = procs.get(pid, {})
-        base = os.path.basename(p.get("exe") or args.split(" ", 1)[0])
+        base = os.path.basename((p.get("exe") or args.split(" ", 1)[0]).lstrip("-"))
         for code, sev, exes, rx, title in PROC_ARG_RULES:
             if base in exes and rx.search(args):
                 findings.append(finding(sev, "processes", code, title, path=p.get("exe"), pid=pid,
@@ -1945,7 +1982,7 @@ def evaluate_tool(item: tuple) -> tuple:
         if cls in TRUSTED_SIG:
             rec["status"] = "verified"
             return rec, None
-        if cls in ("adhoc",) and expected_adhoc(rp):
+        if cls in ("adhoc", "unsigned") and expected_adhoc(rp, cls):
             rec["status"] = "expected_adhoc"
             return rec, None
         rec["status"] = "flagged"
@@ -1973,8 +2010,12 @@ def evaluate_tool(item: tuple) -> tuple:
 def scan_dev_tools() -> dict:
     env_path = os.environ.get("PATH", "")
     env_dirs, findings = evaluate_path_entries(env_path)
-    extra = [os.path.join(HOME_S, x) for x in (".local/bin", ".bun/bin", ".cargo/bin", "go/bin", "bin")]
-    extra += ["/opt/homebrew/bin", "/usr/local/bin"]
+    extra = [os.path.join(HOME_S, x) for x in (
+        ".local/bin", ".bun/bin", ".cargo/bin", "go/bin", "bin", ".nix-profile/bin",
+        ".pyenv/shims", ".asdf/shims", ".local/share/mise/shims", ".volta/bin",
+    )]
+    extra += [os.path.join(HOME_S, c, "bin") for c in CONDA_DIR_NAMES if os.path.isdir(os.path.join(HOME_S, c, "conda-meta"))]
+    extra += ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/nix/var/nix/profiles/default/bin", "/run/current-system/sw/bin"]
     extra += sorted(str(p) for p in Path("/Library/Frameworks/Python.framework/Versions").glob("*/bin")) \
         if os.path.isdir("/Library/Frameworks/Python.framework/Versions") else []
     nvm = HOME / ".nvm/versions/node"
@@ -1990,8 +2031,8 @@ def scan_dev_tools() -> dict:
         eff = os.path.realpath(hits[0])
         if eff == os.path.realpath(sysp):
             continue
-        if cmd in REPLACEABLE_PROTECTED and (homebrew_keg_ok(eff) or "/nix/store/" in eff
-                                            or eff.startswith("/Library/Developer/")):
+        if cmd in REPLACEABLE_PROTECTED and (homebrew_keg_ok(eff) or macports_ok(eff) or conda_env_ok(eff)
+                                            or "/nix/store/" in eff or eff.startswith("/Library/Developer/")):
             shadow_notes.append(f"{cmd} -> {hits[0]}")
             continue
         findings.append(finding(HIGH, "toolchain", "protected_command_shadowed",
@@ -2047,63 +2088,125 @@ KNOWN_CRED_HELPER_RE = re.compile(
     r"!.*\bgh\s+auth\s+git-credential|!.*\bgcloud\b.*|!aws\s+codecommit\s+credential-helper.*|.*glab.*|.*git-credential-oauth.*)$")
 
 
+@functools.lru_cache(maxsize=1)
+def has_clt_or_xcode() -> bool:
+    """True if Xcode or Command Line Tools are installed (avoids /usr/bin/git xcrun GUI install popups)."""
+    rc, out, _ = run_cmd(["xcode-select", "-p"], timeout=5)
+    dev_dir = (out or "").strip()
+    return rc == 0 and bool(dev_dir) and os.path.isdir(dev_dir)
+
+
+def find_usable_git() -> Any:
+    g = shutil.which("git")
+    if not g:
+        return None
+    rp = os.path.realpath(g)
+    if rp in ("/usr/bin/git", "/Library/Developer/CommandLineTools/usr/bin/git") and not has_clt_or_xcode():
+        return None
+    return g
+
+
+def parse_gitconfig_text(text: str) -> list:
+    """Minimal pure-Python gitconfig parser used on Macs without Xcode Command Line Tools installed."""
+    key_rx = re.compile(GIT_KEY_RE, re.I)
+    entries: list = []
+    section = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        m_sec = re.match(r"^\[([A-Za-z0-9.\-]+)(?:\s+\"([^\"]*)\")?\]", line)
+        if m_sec:
+            sec = m_sec.group(1).lower()
+            sub = m_sec.group(2)
+            section = f"{sec}.{sub}" if sub is not None else sec
+            continue
+        if "=" not in line or not section:
+            continue
+        k, _, v = line.partition("=")
+        k = k.strip().lower()
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] == '"':
+            v = v[1:-1]
+        full_key = f"{section}.{k}"
+        if key_rx.match(full_key):
+            entries.append((full_key, v))
+    return entries
+
+
+def _iter_git_config_entries() -> list:
+    """Returns [(scope, key, val)] via `git config` when usable, or pure-Python file parse otherwise."""
+    git_bin = find_usable_git()
+    out_entries: list = []
+    if git_bin:
+        for scope in ("--system", "--global"):
+            rc, out, _ = run_cmd([git_bin, "config", scope, "--get-regexp", GIT_KEY_RE], timeout=10)
+            if rc != 0:
+                continue
+            for line in out.splitlines():
+                key, _, val = line.partition(" ")
+                out_entries.append((scope[2:], key, val))
+        return out_entries
+    fallback_files = [
+        ("system", "/etc/gitconfig"),
+        ("global", os.path.join(HOME_S, ".gitconfig")),
+        ("global", os.path.join(HOME_S, ".config/git/config")),
+    ]
+    for scope, fp in fallback_files:
+        if not os.path.isfile(fp):
+            continue
+        txt = safe_read_text(fp, 512 * 1024, "git config values")
+        if txt:
+            for k, v in parse_gitconfig_text(txt):
+                out_entries.append((scope, k, v))
+    return out_entries
+
+
 def scan_git_config() -> dict:
     findings: list = []
     keys: list = []
     if STRICT_PRIVACY:
         _SKIPPED_TIER2.add("git config values")
         return {"findings": findings, "keys": keys}
-    if not shutil_which("git"):
-        return {"findings": findings, "keys": keys}
-    for scope in ("--system", "--global"):
-        rc, out, _ = run_cmd(["git", "config", scope, "--get-regexp", GIT_KEY_RE], timeout=10)
-        if rc != 0:
+    for scope_name, key, val in _iter_git_config_entries():
+        key_l = key.lower()
+        safe_key, safe_val = redact(key), redact(val)
+        keys.append(f"{scope_name}:{safe_key}")
+        if SUSPICIOUS_CMD_RE.search(val):
+            findings.append(finding(HIGH, "toolchain", "git_config_suspicious",
+                                    "Git config runs a download/decode/hidden-file command",
+                                    path=f"git {scope_name} {safe_key}", value=safe_val[:220]))
             continue
-        for line in out.splitlines():
-            key, _, val = line.partition(" ")
-            key_l = key.lower()
-            safe_key, safe_val = redact(key), redact(val)
-            keys.append(f"{scope[2:]}:{safe_key}")
-            if SUSPICIOUS_CMD_RE.search(val):
-                findings.append(finding(HIGH, "toolchain", "git_config_suspicious",
-                                        "Git config runs a download/decode/hidden-file command", path=f"git {scope[2:]} {safe_key}",
-                                        value=safe_val[:220]))
-                continue
-            if key_l == "core.hookspath":
-                hp = os.path.expanduser(val.strip())
-                hooks = []
-                if os.path.isdir(hp):
-                    try:
-                        hooks = sorted(h for h in os.listdir(hp) if not h.endswith(".sample"))
-                    except OSError:
-                        pass
-                    for h in hooks:
-                        hpath = os.path.join(hp, h)
-                        txt = safe_read_text(hpath, 16384, "git hooks")
-                        if txt and SUSPICIOUS_CMD_RE.search(txt):
-                            findings.append(finding(HIGH, "toolchain", "git_global_hook_suspicious",
-                                                    "Global git hook contains download/decode/hidden-file commands",
-                                                    path=hpath, preview=compact_preview(txt, 200)))
-                findings.append(finding(LOW, "toolchain", "git_global_hookspath",
-                                        "Global git hooksPath runs hooks in every repository", path=hp, hooks=hooks[:20]))
-            elif key_l == "core.fsmonitor" and val.strip().lower() not in ("true", "false", "0", "1", ""):
-                findings.append(finding(MEDIUM, "toolchain", "git_fsmonitor_command",
-                                        "core.fsmonitor runs a custom command in every repository", value=safe_val[:200]))
-            elif key_l.startswith("credential.") and key_l.endswith("helper"):
-                v = val.strip()
-                if re.match(r"^store\b", v):
-                    findings.append(finding(LOW, "toolchain", "git_credential_store_plaintext",
-                                            "Git credential helper 'store' keeps tokens in plaintext ~/.git-credentials (file not opened)"))
-                elif not KNOWN_CRED_HELPER_RE.match(v):
-                    findings.append(finding(MEDIUM, "toolchain", "git_unknown_credential_helper",
-                                            "Unrecognized git credential helper receives your git credentials",
-                                            path=f"git {scope[2:]} {safe_key}", value=safe_val[:200]))
+        if key_l == "core.hookspath":
+            hp = os.path.expanduser(val.strip())
+            hooks = []
+            if os.path.isdir(hp):
+                try:
+                    hooks = sorted(h for h in os.listdir(hp) if not h.endswith(".sample"))
+                except OSError:
+                    pass
+                for h in hooks:
+                    hpath = os.path.join(hp, h)
+                    txt = safe_read_text(hpath, 16384, "git hooks")
+                    if txt and SUSPICIOUS_CMD_RE.search(txt):
+                        findings.append(finding(HIGH, "toolchain", "git_global_hook_suspicious",
+                                                "Global git hook contains download/decode/hidden-file commands",
+                                                path=hpath, preview=compact_preview(txt, 200)))
+            findings.append(finding(LOW, "toolchain", "git_global_hookspath",
+                                    "Global git hooksPath runs hooks in every repository", path=hp, hooks=hooks[:20]))
+        elif key_l == "core.fsmonitor" and val.strip().lower() not in ("true", "false", "0", "1", ""):
+            findings.append(finding(MEDIUM, "toolchain", "git_fsmonitor_command",
+                                    "core.fsmonitor runs a custom command in every repository", value=safe_val[:200]))
+        elif key_l.startswith("credential.") and key_l.endswith("helper"):
+            v = val.strip()
+            if re.match(r"^store\b", v):
+                findings.append(finding(LOW, "toolchain", "git_credential_store_plaintext",
+                                        "Git credential helper 'store' keeps tokens in plaintext ~/.git-credentials (file not opened)"))
+            elif not KNOWN_CRED_HELPER_RE.match(v):
+                findings.append(finding(MEDIUM, "toolchain", "git_unknown_credential_helper",
+                                        "Unrecognized git credential helper receives your git credentials",
+                                        path=f"git {scope_name} {safe_key}", value=safe_val[:200]))
     return {"findings": findings, "keys": keys}
-
-
-def shutil_which(cmd: str) -> Any:
-    import shutil
-    return shutil.which(cmd)
 
 
 AGENT_CONFIG_FILES = (
@@ -2357,10 +2460,12 @@ def query_quarantine(start: float, end: float, installers_only: bool = False, li
 # browser/app downloads are captured instead via QuarantineEventsV2 above.
 TIMELINE_ROOTS = (
     (HOME, 1), (HOME / ".claude", 2), (HOME / ".local/bin", 1), (HOME / ".local/share/uv", 2), (HOME / ".npm", 1),
-    (HOME / ".config", 2), (Path("/Applications"), 1), (HOME / "Applications", 1),
+    (HOME / ".config", 2), (Path("/Applications"), 1), (Path("/Applications/Setapp"), 1), (HOME / "Applications", 1),
     (Path("/Library/Application Support"), 2), (HOME / "Library/Application Support", 2),
     (Path("/Library/LaunchDaemons"), 1), (Path("/Library/LaunchAgents"), 1), (HOME / "Library/LaunchAgents", 1),
-    (Path("/Library/PrivilegedHelperTools"), 1), (Path("/opt/homebrew/Cellar"), 2), (Path("/opt/homebrew/Caskroom"), 2),
+    (Path("/Library/PrivilegedHelperTools"), 1),
+    (Path("/opt/homebrew/Cellar"), 2), (Path("/opt/homebrew/Caskroom"), 2),
+    (Path("/usr/local/Cellar"), 2), (Path("/usr/local/Caskroom"), 2),
     (Path("/private/tmp"), 2), (Path("/private/var/tmp"), 2), (Path("/Users/Shared"), 2),
 )
 
@@ -2645,8 +2750,8 @@ def build_report(args: argparse.Namespace) -> dict:
     return {
         "meta": {
             "version": VERSION, "scan_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "duration_s": round(time.time() - t0, 1), "hostname": os.uname().nodename,
-            "user": os.environ.get("USER", str(UID)), "strict_privacy": STRICT_PRIVACY,
+            "duration_s": round(time.time() - t0, 1), "hostname": platform.node() or "unknown",
+            "user": TARGET_USER, "strict_privacy": STRICT_PRIVACY,
             "since_days": args.since_days, "skipped_tier2": sorted(_SKIPPED_TIER2),
             "blocked_sensitive_reads": len(_BLOCKED_READS),
         },
@@ -2677,6 +2782,9 @@ def main(argv: Any = None) -> int:
     parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format (default text).")
     parser.add_argument("--verbose", action="store_true", help="Include full inventories and all LOW findings.")
     args = parser.parse_args(argv)
+    if sys.platform != "darwin":
+        print("Error: macos-security-scan requires macOS (darwin).", file=sys.stderr)
+        return 2
     STRICT_PRIVACY = bool(args.strict_privacy)
 
     report = build_report(args)

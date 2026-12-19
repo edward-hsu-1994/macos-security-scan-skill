@@ -1,6 +1,6 @@
 # macos-security-scan-skill
 
-A read-only, secret-safe Antigravity Skill and standalone CLI triage script (`v2.0`) for auditing a macOS execution environment against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers) and developer / AI-agent supply-chain tampering.
+A read-only, secret-safe Antigravity Skill and standalone CLI triage script (`v2.1`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers) and developer / AI-agent supply-chain tampering.
 
 ## Why a Script + Skill?
 
@@ -22,6 +22,14 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-
    Skips all Tier-2 text reads and process arguments entirely, running purely on filesystem metadata, code signatures, and binary magic bytes.
 4. **No Secret-Dumping Subprocesses or Prompts**
    Never runs `env`, `printenv`, `security find-*`, `sfltool`, or broad `defaults read`, and binds `stdin=/dev/null` on every subprocess.
+
+## Universal Cross-macOS Portability
+
+- **macOS 10.15+ & Python 3.8+ stdlib only** — zero third-party packages; includes a built-in TOML fallback when Python `<3.11` lacks `tomllib`, and auto-detects whether older `codesign` supports `--check-notarization`.
+- **Apple Silicon (`arm64`), Intel (`x86_64`), and Rosetta 2** — inspects Mach-O header CPU slices directly so unsigned `x86_64` package-manager/compiler binaries on Intel or Rosetta are not falsely flagged as tampered `arm64` binaries.
+- **Works without Xcode Command Line Tools & triggers zero GUI popups** — checks `xcode-select -p` before invoking `/usr/bin/git` (falling back to a pure-Python `.gitconfig` parser so `xcrun` never pops up an install dialog) and avoids TCC-gated folders like `~/Downloads` (using `QuarantineEventsV2` instead).
+- **Broad ecosystem support** — Apple Silicon & Intel Homebrew (`/opt/homebrew` & `/usr/local`, verified via `INSTALL_RECEIPT.json`), MacPorts (`/opt/local`, verified via `macports.conf`), Conda/Miniforge (`conda-meta`), Nix, Setapp, `uv`, `cargo`, `go`, `nvm`/`fnm`/`mise`/`asdf`/`pyenv`.
+- **`sudo`, Headless SSH & Multi-Locale Ready** — resolves `SUDO_USER` when run under `sudo` (so `~` and `gui/<uid>` target the real user instead of `/var/root`), falls back from `gui/<uid>` to `user/<uid>` on headless SSH Macs, and forces `LC_MESSAGES=C` for locale-independent CLI parsing while preserving UTF-8 paths.
 
 ## Scan Coverage
 

@@ -1,20 +1,21 @@
 ---
 name: macos-security-scan
 description: >-
-  Run a read-only, secret-safe macOS execution environment security scan to
-  check for information-stealing malware (AMOS / Atomic Stealer, Banshee,
-  Poseidon, ClickFix droppers), suspicious LaunchDaemons/LaunchAgents, app
-  login items, running processes from temp/DMG/hidden paths, hidden implants,
-  exfil staging, PATH hijacking, and tampered developer or AI-agent toolchains.
-  Use when the user asks to audit Mac security, check for infostealers/malware,
-  or investigate a suspected compromise.
+  Run a read-only, secret-safe macOS execution environment security scan across
+  any Intel or Apple Silicon Mac (macOS 10.15+) to check for information-stealing
+  malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers),
+  suspicious LaunchDaemons/LaunchAgents, app login items, running processes from
+  temp/DMG/hidden paths, hidden implants, exfil staging, PATH hijacking, and
+  tampered developer or AI-agent toolchains. Use when the user asks to audit Mac
+  security, check for infostealers/malware, or investigate a suspected compromise.
 ---
 
 # macOS Execution Environment Security Scan
 
-Perform a strictly **read-only** and **secret-safe** security audit of a macOS
-machine using [`scripts/scan.py`](./scripts/scan.py), then apply security
-judgment to the structured findings to deliver a clear report.
+Perform a strictly **read-only**, **secret-safe**, and **cross-macOS portable**
+security audit using [`scripts/scan.py`](./scripts/scan.py), then apply security
+judgment to deliver a structured report following the **Scan Report Template**
+below.
 
 ## Non-Negotiable Rules
 
@@ -37,8 +38,8 @@ judgment to the structured findings to deliver a clear report.
      `fish_history`), `~/.gitconfig`, or AI agent / MCP configs
      (`~/.claude.json`, `~/.claude/settings*.json`, `mcp_config.json`,
      `hooks.json`, `~/.codex/config.toml`) directly—even if `scan.py` flags a
-     line in them. `scan.py` already parses them locally in memory, drops
-     `env`/`headers`/secret values, and redacts any free text before printing.
+     line in them. `scan.py` parses them locally in memory, drops
+     `env`/`headers`/secret values, and redacts free text before printing.
    - **Never run secret-dumping commands**: Never run `env`, `printenv`, `set`,
      `export`, `ps eww`, raw `launchctl print` (dumps environment blocks),
      `security find-*` / `dump-keychain`, `sfltool dumpbtm`, or broad
@@ -47,97 +48,185 @@ judgment to the structured findings to deliver a clear report.
    ad-hoc shell commands; let [`scripts/scan.py`](./scripts/scan.py) collect and
    filter all deterministic evidence in one parallelized pass.
 
+## Optional Host UI Tools (Use When Available)
+
+This skill works in any terminal or AI client. If the host agent environment
+exposes interactive UI tools, use them to improve visibility and interaction
+(and fall back smoothly to plain text when unavailable):
+
+- **Live Progress Checklist Tool** (e.g., `update_steps`, `TodoWrite`, or
+  similar task-progress tools):
+  - At the start of a scan, publish a concise 3–4 step checklist (e.g.,
+    *Run read-only security scan* → *Triage findings & run targeted follow-up* →
+    *Deliver security report*) and update each step's status (`in_progress` →
+    `done` / `skipped`) as you progress.
+- **Interactive Choice / Question Card Tool** (e.g., `ask_question`,
+  `AskUserQuestion`, or similar multiple-choice prompt tools):
+  - **Before or during the scan (only when genuinely ambiguous)**: If the user
+    expresses privacy concerns (choosing between `standard` vs.
+    `--strict-privacy`), or if a flagged artifact warrants choosing a targeted
+    follow-up (`--file`, `--around`, or `--verbose`), present a concise
+    multiple-choice card instead of guessing. Do **not** add an unnecessary
+    confirmation prompt before a routine scan.
+  - **After delivering the report**: Present an interactive choice card with
+    tailored, read-only-first next actions based on the actual findings (e.g.,
+    investigating a specific flagged item's timeline, running a 30-day /
+    verbose pass, reviewing remediation steps for a flagged item, addressing a
+    hygiene note, or finishing with no changes).
+  - Never treat selecting a follow-up inspection as permission to delete files
+    or stop services—remediation still requires explicit confirmation.
+
 ## Procedure
 
-### 1. Run the Read-Only Triage Script
+### 1. Run the Portable Read-Only Triage Script
 
-Execute [`scripts/scan.py`](./scripts/scan.py) (Python 3.9+ stdlib only):
+*(If a live progress checklist tool is available, mark the scan step
+`in_progress` in parallel with running the script.)*
+
+Resolve `<SKILL_DIR>` to the directory containing this `SKILL.md` (never assume
+the current working directory is `<SKILL_DIR>`). Locate a real Python 3.8+
+interpreter without triggering macOS's GUI *"Install Command Line Developer
+Tools"* popup on Macs without Xcode CLT:
 
 ```bash
-python3 ./scripts/scan.py
+SKILL_DIR="<directory containing this SKILL.md>"
+PY=$(for p in "$(command -v python3)" /opt/homebrew/bin/python3 /usr/local/bin/python3 /opt/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 /usr/bin/python3; do
+  [ -n "$p" ] && [ -x "$p" ] || continue
+  case "$p" in /usr/bin/*) xcode-select -p >/dev/null 2>&1 || continue ;; esac
+  "$p" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null && { printf '%s\n' "$p"; break; }
+done)
+[ -n "$PY" ] && "$PY" "$SKILL_DIR/scripts/scan.py" || echo "ERROR: No Python 3.8+ runtime found (Xcode CLT not installed)."
 ```
 
-*(Resolve `./scripts/scan.py` relative to this `SKILL.md`'s directory. If the
-user asks for maximum privacy with zero parsing of shell history, rc files,
-process arguments, or agent configs, pass `--strict-privacy`.)*
+*(If the user requests maximum privacy with zero parsing of shell history, rc
+files, process arguments, git config, or AI configs, append `--strict-privacy`.)*
 
-What `scan.py` checks automatically:
+What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
 - **0. Baseline & Coverage**: SIP, Gatekeeper, FileVault, Application Firewall,
-  XProtect version, Full Disk Access availability, auto-login (`kcpassword`
-  existence only), and `/Library/Managed Preferences` forced browser policies
-  (extensions, proxy, search hijack).
+  XProtect version (with legacy path fallback), Full Disk Access detection,
+  auto-login (`kcpassword` existence only), and `/Library/Managed Preferences`
+  forced browser policies.
 - **1. Persistence**: `/Library/LaunchDaemons`, `/Library/LaunchAgents`,
-  `~/Library/LaunchAgents` (hidden plists, writable root plists/targets,
-  `DYLD_*` env injection, `ProgramArguments`, Apple impersonation, script
-  targets + `exec` chain verification, safe `launchctl` state summary),
-  app-bundled services & LoginItems (`Contents/Library/{LaunchAgents,LaunchDaemons,LoginItems}`),
-  `/Library/PrivilegedHelperTools`, LoginHook/LogoutHook, StartupItems,
-  `crontab`, and user/system shell startup files + files they `source`.
+  `~/Library/LaunchAgents` (hidden plists, writable root services, `DYLD_*`
+  injection, `ProgramArguments`, Apple impersonation, script `exec` chain
+  verification, `gui/<uid>` + headless SSH `user/<uid>` `launchctl` summary),
+  app-bundled services & LoginItems (`/Applications`, `/Applications/Setapp`,
+  `~/Applications`), `PrivilegedHelperTools`, LoginHook/LogoutHook,
+  StartupItems, `crontab` (`SUDO_USER`-aware), and user/system shell startup
+  files + sourced scripts.
 - **2. Implants & Staging Areas**: Known stealer filenames (`.mainhelper`,
   `.agent`, `.helper`, `.pass`, `.username`, etc. — metadata only), hidden
   executables & risky symlinks in `~`, loose executables in `~/Library` and
-  `~/Library/Application Support`, and recursive (depth 3) scan of
-  `/private/tmp`, `/private/var/tmp`, and `/Users/Shared` for Mach-O binaries,
-  executable scripts, app bundles, and staged copies of browser/keychain/wallet
-  files (`Login Data`, `Cookies`, `key4.db`, `login.keychain-db`, `wallet.dat`).
+  `~/Library/Application Support`, and depth-3 scan of `/private/tmp`,
+  `/private/var/tmp`, and `/Users/Shared` for binaries, scripts, `.app` bundles,
+  and staged browser/keychain/wallet copies (`Login Data`, `Cookies`, `key4.db`,
+  `login.keychain-db`, `wallet.dat` — detected by name without opening).
 - **3. Running Processes**: Live executables running from temp folders,
   `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden directories without
-  trusted signatures, plus active process argument indicators (`osascript`
-  password prompts, `dscl -authonly`, `curl` zip/tmp uploads, keychain dumps).
+  trusted signatures, plus active `osascript` password dialogs, `dscl -authonly`,
+  `curl` archive uploads, and keychain dumps.
 - **4. Developer Toolchain & AI Agents**: Timestamped `zsh` / `bash` / `fish`
-  history (ClickFix `pbpaste | sh`, `base64 -d | sh`, reverse shells,
-  `dscl -authonly`, quarantine bypasses, `curl | sh` calibrated against known
-  official installer domains), `$PATH` hygiene & shadowing of protected
-  commands (`sudo`, `ssh`, `security`, `osascript`, etc.), `codesign` +
-  notarization checks on Mach-O dev tools (verifying Homebrew `INSTALL_RECEIPT.json`
-  for expected ad-hoc binaries) **and** detection of unmanaged script wrappers,
-  global Git hooks / `fsmonitor` / credential helpers, and Claude / Codex /
-  Cursor / Gemini / Antigravity / VS Code hooks & MCP server commands.
+  history, `$PATH` hygiene & shadowing of protected commands (`sudo`, `ssh`,
+  `security`, `osascript`, etc.), `codesign` + notarization verification across
+  Apple Silicon & Intel Homebrew (`INSTALL_RECEIPT.json`), MacPorts, Conda, Nix,
+  `uv`, `cargo`, `go` (accounting for unsigned `x86_64` vs. ad-hoc `arm64`
+  builds) + unmanaged script wrapper detection, CLT-safe Git config/hook audit,
+  and Claude / Codex / Cursor / Gemini / Antigravity / VS Code hooks & MCP
+  configs.
 - **5. Timeline & QuarantineEventsV2**: Recent (14-day) persistence & installer
-  download context by default, plus automatic `±30m` filesystem + shell history
-  + `QuarantineEventsV2` timeline around any `HIGH` finding with a timestamp.
+  download context, plus automatic `±30m` filesystem + shell history +
+  `QuarantineEventsV2` timeline around any `HIGH` finding with a timestamp
+  (avoiding `~/Downloads` directory scans that would trigger macOS TCC popups).
 
-### 2. Targeted Follow-Up & Triage Judgment (Only If Needed)
+### 2. Targeted Follow-Up & Cross-macOS Triage Judgment
 
-- If the user suspects a specific timestamp or file, run a targeted timeline:
+- For a suspected timestamp or file, run a targeted timeline:
   ```bash
-  python3 ./scripts/scan.py --around "YYYY-MM-DD HH:MM:SS" --window 30
-  python3 ./scripts/scan.py --file /path/to/suspicious/file
+  "$PY" "$SKILL_DIR/scripts/scan.py" --around "YYYY-MM-DD HH:MM:SS" --window 30
+  "$PY" "$SKILL_DIR/scripts/scan.py" --file /path/to/suspicious/file
   ```
-- Pass `--since-days 30` to widen recent context, or `--verbose` only if you
-  need the full clean inventory to investigate a specific lead.
-- If inspecting a **flagged executable binary** further, stick strictly to
-  metadata/signature tools (`codesign -dv --verbose=4`, `otool -L`, `xattr -l`,
+- Pass `--since-days 30` to widen recent context, or `--verbose` only when
+  investigating a specific lead.
+- If inspecting a **flagged executable binary** further, use only metadata /
+  signature commands (`codesign -dv --verbose=4`, `otool -L`, `xattr -l`,
   `stat -x`, `shasum -a 256`)—never open credential or Tier-2 user files.
-- Distinguish genuine threats from benign developer quirks:
+- Apply cross-macOS security judgment to avoid false alarms:
   - **Self-updating vendor apps** (e.g., Steam, JetBrains, antivirus updaters)
-    often modify resources inside their own `.app` bundle, causing strict
-    `codesign --verify` resource-seal errors while retaining a valid known
+    often modify resources inside their `.app` bundle, failing strict
+    `codesign --verify` resource seals while retaining a valid known
     `Developer ID Application` authority. Contrast these with unsigned,
-    ad-hoc, Apple-impersonating, or temp/hidden-path binaries.
-  - **Script-wrapped Daemons** (e.g., ZeroTier `launch.sh`) that `exec` a
-    validly Developer-ID-signed Mach-O binary in the same vendor folder are
-    downgraded to `LOW` automatically; verify the vendor identity and script
-    preview.
-  - **Official CLI installers** (`curl ... | sh` from known official vendor
-    domains) vs. unfamiliar domains, IP URLs, `base64 -d`, or `pbpaste | sh`.
+    Apple-impersonating, or temp/hidden-path binaries.
+  - **Intel (`x86_64`) & Rosetta binaries**: Local compiler output and package
+    managers (Homebrew `/usr/local/Cellar`, MacPorts, Conda, Cargo, Go) are
+    commonly unsigned on `x86_64` (unlike `arm64`, where linker ad-hoc signing
+    is mandatory). `scan.py` verifies package receipts/markers automatically;
+    treat stray unsigned binaries outside managed trees with higher scrutiny.
+  - **Script-wrapped Daemons** that `exec` a validly Developer-ID-signed Mach-O
+    binary in the same vendor directory are benign vendor launchers; verify the
+    signer identity and redacted preview.
+  - **Official CLI installers** (`curl ... | sh` from verified vendor domains)
+    vs. unfamiliar domains, raw IPs, `base64 -d | sh`, or `pbpaste | sh`.
 
-### 3. Deliver the Report
+### 3. Deliver the Report (Required Scan Report Template)
 
-Compile findings into a concise report with these four sections:
+Respond in the **same language as the user** (translate section headings and
+labels naturally while preserving exact paths, timestamps, signers, hashes, and
+clickable `[basename](file:///absolute/path)` links). Follow this structure:
 
-1. **Conclusion, Confidence & Coverage**: Whether the machine shows signs of
-   compromise and why, noting scan coverage (e.g., non-root visibility, Full
-   Disk Access status, `--strict-privacy` skips if used).
-2. **Suspicious / Notable Items**: Clickable `file://` link, severity,
-   timestamp, SHA-256 (when provided), and clear explanation for each `HIGH` /
-   `MEDIUM` item (or state clearly if none were found, summarizing what was
-   verified).
-3. **Suspected Time of Compromise & Context**: Exact timestamp and correlated
-   downloads / commands / filesystem births (or `None identified`).
-4. **Recommended Next Steps**: Concrete remediation actions (files/services to
-   remove, credentials to rotate if compromised) and optional hygiene notes
-   (e.g., moving plaintext API keys out of `.zshrc`, fixing relative `$PATH`
-   entries, or re-installing apps with broken signatures).
+```markdown
+# macOS Security Scan Report
+
+- **Verdict**: <No Compromise Detected | Needs Manual Review | Likely Compromised>
+- **Confidence**: <High | Medium | Low> — <1-sentence reason, incl. visibility limits>
+- **Environment**: `<hostname>` | macOS `<version>` (`<arch>`) | User: `<user>` (`root=<bool>`)
+- **Privacy & Coverage**: Mode=`<standard|strict-privacy>` | Full Disk Access=`<yes|no>` | Credential files opened=`0`
+
+---
+
+## 1. System Security Baseline
+
+| Control | Status | Assessment |
+| :--- | :--- | :--- |
+| SIP (`csrutil`) | `<enabled/disabled>` | `<OK / Risk note>` |
+| Gatekeeper (`spctl`) | `<enabled/disabled>` | `<OK / Risk note>` |
+| FileVault | `<on/off>` | `<OK / Hygiene note>` |
+| Application Firewall | `<enabled/disabled>` | `<OK / Hygiene note>` |
+| XProtect | `<version>` | `<OK>` |
+| Managed Browser Policies | `<none / domains>` | `<OK / Verify MDM>` |
+
+## 2. Suspicious & Notable Findings
+
+### High / Medium Priority
+*(If none: state "None — all inspected services, running processes, staging folders, and developer tools passed verification.")*
+- **[`<SEVERITY>`] `<Title>`** — [basename](file:///absolute/path)
+  - **Timestamp**: `<created/executed YYYY-MM-DD HH:MM:SS>`
+  - **Evidence**: `<signer / command / launchctl state / SHA-256 if flagged>`
+  - **Triage Assessment**: `<Malicious indicator vs. Likely benign vendor quirk & why>`
+
+### Low Priority & Hygiene Notes
+- **[`LOW`] `<Title>`** — [basename](file:///absolute/path) — `<brief explanation>`
+
+## 3. Compromise Timeline & Recent Context
+
+- **Suspected Time of Compromise**: `<YYYY-MM-DD HH:MM:SS & correlated download/command, or "None identified">`
+- **Recent Activity (Last `<N>` Days)**: `<count>` new persistence items, `<count>` installer downloads (`QuarantineEventsV2`), `<summary of verified dev tools & AI agent hooks/MCP servers>`.
+
+## 4. Recommended Next Steps *(Read-Only — No Changes Made)*
+
+1. **Immediate Remediation** *(requires your confirmation before any action)*: `<specific files/plists/processes to remove, or "No remediation required.">`
+2. **Credential Rotation**: `<which keys/passwords to rotate if compromised, or hygiene advice for any plaintext rc variable names spotted>`
+3. **Optional Hardening**: `<e.g., grant Full Disk Access for deeper ~/Library coverage, fix relative $PATH entry, re-sign/reinstall broken vendor bundle, etc.>`
+```
+
+### 4. Offer Interactive Next Steps
 
 Do **not** execute any remediation until the user explicitly confirms.
+
+- If the host environment provides an **interactive choice / question card tool**
+  (such as `ask_question`), invoke it after presenting the report so the user
+  can pick their preferred follow-up in one click (tailored to the actual
+  findings, e.g., *Done — no further action (Recommended when clean)*,
+  *Inspect timeline around a flagged item*, *Run deeper 30-day / verbose scan*,
+  or *Walk through remediation steps for specific items*).
+- If no interactive choice tool is available, list those same 2–4 concise
+  follow-up options in plain text at the end of the report.
