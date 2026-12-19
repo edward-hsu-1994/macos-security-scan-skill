@@ -1,10 +1,25 @@
-# macos-security-scan-skill
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg">
+    <img src="assets/wordmark.svg" alt="macOS Security Scan Skill" height="56">
+  </picture>
+</p>
+
+<p align="center">
+  Read-only, secret-safe macOS infostealer &amp; developer-toolchain security audit skill for Intel and Apple Silicon Macs.
+</p>
+
+<p align="center">
+  English · <a href="README.zh-TW.md">繁體中文</a>
+</p>
+
+---
 
 A read-only, secret-safe Antigravity Skill and standalone CLI triage script (`v2.1`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers) and developer / AI-agent supply-chain tampering.
 
 ## Why a Script + Skill?
 
-Most steps in a macOS security triage are deterministic. Running them in a parallelized Python 3.9+ standard-library script before handing structured findings to the AI agent:
+Most steps in a macOS security triage are deterministic. Running them in a parallelized Python 3.8+ standard-library script before handing structured findings to the AI agent:
 
 - **Protects user secrets in code** — enforces a hard file-access gate (`_guard()`) so credential files are never opened, drops `env`/`headers`/secret values in memory, and scrubs free text before stdout reaches the LLM context.
 - **Runs fast & saves tokens** — finishes in ~2.5s via parallel `codesign` checks and magic-byte sniffing, emitting severity-ranked (`HIGH` / `MEDIUM` / `LOW`) findings instead of hundreds of lines of clean output.
@@ -46,12 +61,16 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-
 
 ```text
 macos-security-scan-skill/
-├── SKILL.md            # Antigravity Skill instructions & zero-secret-leak rules
+├── assets/
+│   ├── wordmark.svg          # Light-mode wordmark
+│   └── wordmark-dark.svg     # Dark-mode wordmark
+├── SKILL.md                  # AI Skill instructions, report template & zero-secret rules
 ├── scripts/
-│   └── scan.py         # Read-only macOS triage script (Python 3.9+ stdlib only)
+│   └── scan.py               # Read-only macOS triage script (Python 3.8+ stdlib only)
 ├── tests/
-│   └── test_scan.py    # Unit tests & AST file-access privacy audit (stdlib unittest)
-└── README.md
+│   └── test_scan.py          # 40 unit tests & AST file-access privacy audit
+├── README.md
+└── README.zh-TW.md
 ```
 
 ## Manual Usage

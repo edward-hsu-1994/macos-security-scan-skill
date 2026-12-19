@@ -1,0 +1,105 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg">
+    <img src="assets/wordmark.svg" alt="macOS Security Scan Skill" height="56">
+  </picture>
+</p>
+
+<p align="center">
+  專為 Intel 與 Apple Silicon Mac 設計的只讀、零機密外洩資安與開發工具鏈健檢 Skill。
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · 繁體中文
+</p>
+
+---
+
+一套只讀、嚴格防洩密的 Antigravity Skill 與獨立 CLI 初篩腳本（`v2.1`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）以及開發者與 AI Agent 工具鏈的供應鏈竄改風險。
+
+## 為什麼採用「腳本 + Skill」架構？
+
+macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行化的 Python 3.8+ 標準函式庫腳本完成證據收集與分級，再交由 AI Agent 進行綜合研判，可以帶來三大優勢：
+
+- **在程式碼層級保護用戶秘密** — 透過硬性檔案讀取閘門（`_guard()`）確保憑證檔絕不被開啟、在記憶體中直接剔除 `env`/`headers`/密鑰值，並在輸出進入 LLM Context 前完成多層遮罩。
+- **掃描快速且節省 Token** — 透過平行化 `codesign` 驗證與檔頭 magic-byte 辨識，約 2.5 秒即可完成全機初篩，僅輸出依嚴重度分級（`HIGH` / `MEDIUM` / `LOW`）的異常與精簡摘要。
+- **讓 AI 專注於安全研判** — 區分自動更新 App 的資源封存變動、具合法簽章的廠商啟動腳本、官方 CLI 安裝指令，與真正的竊密木馬常駐或 PATH／工具鏈劫持。
+
+## 零機密外洩隱私架構
+
+[`scripts/scan.py`](./scripts/scan.py) 中所有檔案讀取行為皆受 AST 靜態測試（`TestSourceAudit`）強制規範，僅允許透過五個受保護的讀取函式進行：
+
+1. **Tier 1 — 憑證儲存區（永不開啟內容，且解析 Symlink 防繞過）**
+   `is_sensitive_path()` 會先解析符號連結（symlink），並全面阻擋對以下路徑呼叫 `open()`：SSH、AWS、GPG、kube、Docker、Azure、gcloud、GitHub CLI、1Password/op、各類雲端 CLI（`doctl`、`fly`、`wrangler`、`vercel`、`netlify`、`supabase`、`stripe`、`ngrok`、`rclone`）、Keychains、Cookies、Safari/Chrome/Brave/Edge/Arc/Firefox 瀏覽器 Profile、密碼管理器、加密貨幣錢包、`.env*`、`.netrc`、`.npmrc`、`.pypirc`、`.git-credentials`、`.boto`、`.s3cfg`、`auth.json`、`*credentials*`、`*secret*`、`.pass`、`.username`、`*.pem`、`*.key`、`*.p12`、`*.kdbx` 與 `/etc/kcpassword`。一律僅檢視 `lstat` 檔案屬性（metadata）。
+2. **Tier 2 — 可能夾帶機密的混合設定檔（記憶體結構化解析 + 多層遮罩）**
+   針對 Shell 啟動檔、指令歷史紀錄、LaunchD plist／腳本、Git 設定、AI Agent / MCP 設定檔與進程參數，僅輸出白名單結構欄位（例如 `EnvironmentVariables` 只列鍵名、MCP 只列 `command`/`args`/脫敏後的 `url` 而不讀 `env` 或 `headers`、Shell rc 明文密鑰只報變數名稱）。所有自由文字皆經過多層 `redact()` 遮罩（常見 Token 前綴、`KEY=VALUE`、CLI 旗標、`dscl -authonly`／`security -w`／`curl -u` 等位置參數密碼、URL 認證資訊與 Query 參數、以及高熵隨機字串）。
+3. **`--strict-privacy` 極致隱私模式**
+   完全跳過所有 Tier-2 文字檔與進程參數讀取，僅依據檔案系統 metadata、程式碼簽章與二進位檔頭執行掃描。
+4. **絕不執行傾印機密的子指令或觸發互動提示**
+   絕不呼叫 `env`、`printenv`、`security find-*`、`sfltool` 或大範圍 `defaults read`，且所有子進程皆綁定 `stdin=/dev/null`。
+
+## 跨 macOS 環境通用性
+
+- **macOS 10.15+ 與 Python 3.8+ 零相依** — 僅使用 Python 標準函式庫；在 Python `<3.11` 缺少 `tomllib` 時自動啟用內建 TOML 解析備援，並自動偵測舊版 `codesign` 是否支援 `--check-notarization`。
+- **完整支援 Apple Silicon（`arm64`）、Intel（`x86_64`）與 Rosetta 2** — 直接解析 Mach-O 標頭 CPU 架構切片，避免將 Intel Mac 或 Rosetta 環境下合法無簽章的套件管理器／編譯器執行檔誤判為異常。
+- **免裝 Xcode Command Line Tools、零系統彈窗** — 呼叫 `/usr/bin/git` 前會先檢查 `xcode-select -p`（未安裝時改以純 Python 解析 `.gitconfig`，絕不觸發 `xcrun` GUI 安裝彈窗），並刻意避開直接掃描 `~/Downloads` 等 TCC 受保護資料夾（改由 `QuarantineEventsV2` 取得下載來源）。
+- **多元套件與工具生態支援** — 同時支援 Apple Silicon 與 Intel Homebrew（`/opt/homebrew` 與 `/usr/local`，驗證 `INSTALL_RECEIPT.json`）、MacPorts（`/opt/local`，驗證 `macports.conf`）、Conda/Miniforge（驗證 `conda-meta`）、Nix、Setapp、`uv`、`cargo`、`go`、`nvm`/`fnm`/`mise`/`asdf`/`pyenv`。
+- **支援 `sudo`、無頭 SSH 主機與多語系系統** — 在 `sudo` 下自動透過 `SUDO_USER` 鎖定真實使用者的家目錄與 `gui/<uid>`（不會誤掃 `/var/root`）；無 GUI 登入的 SSH 主機自動由 `gui/<uid>` 退回 `user/<uid>`；並以 `LC_MESSAGES=C` 確保非英文系統的指令輸出解析穩定，同時保留 UTF-8 路徑。
+
+## 掃描範圍總覽
+
+| 檢查模組 | 稽核內容 |
+| :--- | :--- |
+| **0. 系統基線與覆蓋度** | SIP、Gatekeeper、FileVault、應用程式防火牆、XProtect 版本、Full Disk Access 權限偵測、自動登入狀態（僅檢查 `kcpassword` 是否存在）、`/Library/Managed Preferences` 瀏覽器強制策略（惡意擴充套件／Proxy／搜尋引擎劫持） |
+| **1. 持久化常駐機制** | LaunchDaemons 與 LaunchAgents（隱藏 plist、非 root 可寫入權限、`DYLD_*` 注入、`ProgramArguments`、冒充 Apple 名稱、啟動腳本 `exec` 目標簽章驗證、安全的 `launchctl` 狀態摘要）、App 內建 `SMAppService` 與 LoginItems、`PrivilegedHelperTools`、LoginHook/LogoutHook、StartupItems、`crontab`、使用者與系統 Shell 啟動檔及其 `source` 的腳本（偵測 `alias` 劫持、`DYLD_*`、背景隱藏載荷） |
+| **2. 植入物與暫存外傳區** | 家目錄 `~` 已知竊密木馬檔名（僅看 metadata）、隱藏可執行檔與可疑符號連結、`~/Library` 與 `~/Library/Application Support` 頂層異常執行檔、深度 3 遞迴掃描 `/private/tmp`、`/private/var/tmp`、`/Users/Shared`（包含偵測被複製待外傳的 `Login Data`、`Cookies`、`key4.db`、`wallet.dat` 等檔案） |
+| **3. 執行中進程（Runtime）** | 從暫存區、`/Users/Shared`、掛載 DMG（`/Volumes/*`）或隱藏目錄執行且無信任簽章的進程；即時偵測 `osascript` 假密碼視窗、`dscl -authonly` 驗密、`curl` 壓縮檔上傳、Keychain 傾印指令 |
+| **4. 開發工具與 AI Agent** | 含時間戳的 `zsh` / `bash` / `fish` 指令歷史（ClickFix `pbpaste \| sh`、`base64 -d \| sh`、反向 Shell、解除隔離屬性、`curl \| sh`）、`$PATH` 衛生與關鍵指令（`sudo`、`ssh`、`security` 等）劫持偵測、開發工具 `codesign` + 公證驗證 + 未受管 Script Wrapper 偵測、Git 全域 hooks / `fsmonitor` / credential helper、以及 Claude / Codex / Cursor / Gemini / Antigravity / VS Code 的 hooks 與 MCP 設定 |
+| **5. 時間軸與下載紀錄** | 預設整理近 14 天新增常駐項與安裝包下載來源（`QuarantineEventsV2`），發現 `HIGH` 異常時自動展開 `±30 分鐘` 檔案建立、指令紀錄與下載來源關聯時間軸（亦可手動指定 `--around` 或 `--file`） |
+
+## 目錄結構
+
+```text
+macos-security-scan-skill/
+├── assets/
+│   ├── wordmark.svg          # 淺色模式標題圖示
+│   └── wordmark-dark.svg     # 深色模式標題圖示
+├── SKILL.md                  # AI Skill 操作指南、報告範本、UI 互動規範與防洩密規則
+├── scripts/
+│   └── scan.py               # 只讀 macOS 資安初篩腳本（僅依賴 Python 3.8+ 標準庫）
+├── tests/
+│   └── test_scan.py          # 40 項單元測試與 AST 檔案存取隱私稽核
+├── README.md                 # 英文版說明文件
+└── README.zh-TW.md           # 繁體中文版說明文件
+```
+
+## 手動執行方式
+
+```bash
+# 標準精簡掃描（約 2.5 秒）
+python3 scripts/scan.py
+
+# 極致隱私模式（僅檢視 metadata 與簽章；跳過 rc / 歷史紀錄 / 設定檔 / 進程參數）
+python3 scripts/scan.py --strict-privacy
+
+# 顯示完整乾淨清單與所有 LOW 項目
+python3 scripts/scan.py --verbose
+
+# 輸出結構化 JSON
+python3 scripts/scan.py --format json
+
+# 針對特定時間點或檔案手動建立時間軸與 QuarantineEventsV2 關聯
+python3 scripts/scan.py --around "2026-12-19 10:30:00" --window 30
+python3 scripts/scan.py --file ~/.somefile
+
+# 執行單元測試與隱私閘門稽核
+python3 -m unittest discover -s tests -v
+```
+
+## 全域安裝（Antigravity）
+
+將此 Repository 以符號連結方式安裝至全域 Antigravity Skills 目錄：
+
+```bash
+ln -s ~/SourceCodes/macos-security-scan-skill ~/.gemini/config/skills/macos-security-scan
+```
