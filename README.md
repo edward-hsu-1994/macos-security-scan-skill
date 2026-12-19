@@ -1,40 +1,72 @@
 # macos-security-scan-skill
 
-A read-only Antigravity Skill (and standalone CLI triage script) for auditing a macOS execution environment for information-stealing malware indicators (such as AMOS / Atomic Stealer).
+A read-only, secret-safe Antigravity Skill and standalone CLI triage script (`v2.0`) for auditing a macOS execution environment against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers) and developer / AI-agent supply-chain tampering.
 
 ## Why a Script + Skill?
 
-Most steps in a macOS security scan (listing LaunchDaemons/LaunchAgents, verifying `codesign` signatures, checking hidden executables in `~`, scanning shell history, querying `QuarantineEventsV2`) are deterministic. Running them in a single Python standard-library script:
+Most steps in a macOS security triage are deterministic. Running them in a parallelized Python 3.9+ standard-library script before handing structured findings to the AI agent:
 
-- **Saves tokens** by printing a compact summary plus only flagged anomalies (rather than dumping hundreds of lines of clean `codesign` output).
-- **Enforces read-only safety in code** — never opens password/credential files (`.pass`, `.netrc`, etc.) and automatically redacts secret values from shell rc/history output.
-- **Lets the AI focus on judgment** — evaluating unrecognized developer signatures, domains, script-based services, and timeline context.
+- **Protects user secrets in code** — enforces a hard file-access gate (`_guard()`) so credential files are never opened, drops `env`/`headers`/secret values in memory, and scrubs free text before stdout reaches the LLM context.
+- **Runs fast & saves tokens** — finishes in ~2.5s via parallel `codesign` checks and magic-byte sniffing, emitting severity-ranked (`HIGH` / `MEDIUM` / `LOW`) findings instead of hundreds of lines of clean output.
+- **Lets the AI focus on judgment** — distinguishing self-updating vendor bundle quirks, signed daemon wrappers, and official installers from real infostealer persistence or PATH/toolchain hijacks.
+
+## Zero-Secret-Leak Privacy Architecture
+
+All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-audited test (`TestSourceAudit`) to go exclusively through five guarded readers:
+
+1. **Tier 1 — Credential Stores (Never Opened, Symlink-Aware)**
+   `is_sensitive_path()` resolves symlinks first and blocks `open()` on SSH, AWS, GPG, kube, Docker, Azure, gcloud, GitHub CLI, 1Password/op, cloud CLIs (`doctl`, `fly`, `wrangler`, `vercel`, `netlify`, `supabase`, `stripe`, `ngrok`, `rclone`), keychains, cookies, Safari/Chrome/Brave/Edge/Arc/Firefox profiles, password managers, crypto wallets, `.env*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.boto`, `.s3cfg`, `auth.json`, `*credentials*`, `*secret*`, `.pass`, `.username`, `*.pem`, `*.key`, `*.p12`, `*.kdbx`, and `/etc/kcpassword`. Only `lstat` metadata is inspected.
+2. **Tier 2 — Mixed Configs (In-Memory Structural Parse + Redaction)**
+   Files that may incidentally contain secrets (shell rc files, shell history, LaunchD plists/scripts, Git config, AI agent / MCP configs, process arguments) only emit allowlisted structural fields (`EnvironmentVariables` keys only, MCP `command`/`args`/sanitized `url` without `env` or `headers`, variable names only for plaintext rc exports). Free text passes through multi-layer redaction (known token prefixes, `KEY=VALUE`, CLI flags, positional password commands like `dscl -authonly` / `security -w` / `curl -u`, URL userinfo & query tokens, and high-entropy token scrubbing).
+3. **`--strict-privacy` Mode**
+   Skips all Tier-2 text reads and process arguments entirely, running purely on filesystem metadata, code signatures, and binary magic bytes.
+4. **No Secret-Dumping Subprocesses or Prompts**
+   Never runs `env`, `printenv`, `security find-*`, `sfltool`, or broad `defaults read`, and binds `stdin=/dev/null` on every subprocess.
+
+## Scan Coverage
+
+| Check | What Is Audited |
+| :--- | :--- |
+| **0. Baseline & Coverage** | SIP, Gatekeeper, FileVault, Application Firewall, XProtect version, Full Disk Access detection, auto-login (`kcpassword` existence), `/Library/Managed Preferences` forced browser policies |
+| **1. Persistence** | LaunchDaemons & LaunchAgents (hidden plists, user-writable root services, `DYLD_*` injection, `ProgramArguments`, Apple impersonation, script `exec` target verification, safe `launchctl` state), app-bundled `SMAppService` plists & LoginItems, `PrivilegedHelperTools`, LoginHook/LogoutHook, StartupItems, `crontab`, user/system shell rc files + sourced files (`alias` hijacks, `DYLD_*`, background hidden payloads) |
+| **2. Implants & Staging** | Known stealer dotfiles in `~` (metadata only), hidden executables & risky symlinks in `~`, loose executables in `~/Library` & `~/Library/Application Support`, depth-3 scan of `/private/tmp`, `/private/var/tmp`, `/Users/Shared` for binaries, scripts, `.app` bundles, and copied browser/keychain/wallet data (`Login Data`, `Cookies`, `key4.db`, `wallet.dat`) |
+| **3. Running Processes** | Processes running from temp dirs, `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden paths without trusted signatures; live `osascript` password dialogs, `dscl -authonly`, `curl` archive uploads, keychain dumps |
+| **4. Toolchain & AI Agents** | Timestamped `zsh` / `bash` / `fish` history (ClickFix `pbpaste \| sh`, `base64 -d \| sh`, reverse shells, quarantine bypasses, `curl \| sh`), `$PATH` hygiene & shadowing of protected commands (`sudo`, `ssh`, `security`, etc.), dev tool `codesign` + notarization + Homebrew `INSTALL_RECEIPT.json` verification + unmanaged script wrapper detection, Git global hooks / `fsmonitor` / credential helpers, Claude / Codex / Cursor / Gemini / Antigravity / VS Code hooks & MCP configs |
+| **5. Timeline** | Recent (14-day) persistence & installer `QuarantineEventsV2` summary, plus automatic `±30m` filesystem + shell history + `QuarantineEventsV2` timeline on `HIGH` findings (or manual `--around` / `--file`) |
 
 ## Directory Structure
 
 ```text
 macos-security-scan-skill/
-├── SKILL.md          # Antigravity Skill instructions
+├── SKILL.md            # Antigravity Skill instructions & zero-secret-leak rules
 ├── scripts/
-│   └── scan.py       # Read-only macOS triage script (Python 3 stdlib only)
+│   └── scan.py         # Read-only macOS triage script (Python 3.9+ stdlib only)
+├── tests/
+│   └── test_scan.py    # Unit tests & AST file-access privacy audit (stdlib unittest)
 └── README.md
 ```
 
 ## Manual Usage
 
 ```bash
-# Standard compact scan (Checks 1, 2, 4; auto-runs Check 3 timeline if anomalies found)
+# Standard compact scan (~2.5s)
 python3 scripts/scan.py
 
-# Include all clean/verified entries
+# Maximum privacy mode (metadata & signatures only; skips rc/history/configs/proc args)
+python3 scripts/scan.py --strict-privacy
+
+# Include full clean inventories and all LOW findings
 python3 scripts/scan.py --verbose
 
-# JSON output
+# Structured JSON output
 python3 scripts/scan.py --format json
 
-# Manual timeline + QuarantineEventsV2 scan around a timestamp or file
+# Targeted timeline + QuarantineEventsV2 lookup around a timestamp or file
 python3 scripts/scan.py --around "2026-12-19 10:30:00" --window 30
 python3 scripts/scan.py --file ~/.somefile
+
+# Run the unit test & privacy audit suite
+python3 -m unittest discover -s tests -v
 ```
 
 ## Global Installation (Antigravity)
