@@ -83,10 +83,19 @@ exposes interactive UI tools, use them to improve visibility and interaction
 - **Inline Interactive HTML Visuals (Preferred When Supported)**:
   - If the host environment supports inline interactive HTML rendering (e.g.,
     Orca Chat Visuals via `ORCA_CHAT_SCRATCH_DIR`), **prefer** delivering the
-    Scan Report as an inline HTML page (with KPI summary cards, baseline table,
-    triaged findings, and collapsible low-risk details) rather than plain
-    Markdown alone. Fall back to the Markdown Scan Report Template when
-    inline HTML is unavailable.
+    Scan Report as an inline HTML page. Treat
+    [`report-example.html`](./report-example.html) as a layout and styling
+    reference only—adapt sections, cards, and visualizations to fit what the
+    scan actually finds (e.g., expand prominent `HIGH` / compromise-timeline /
+    IOC blocks when active threats appear, or add/omit sections for unusual
+    findings such as managed policies, hijacked `$PATH`, suspicious MCP hooks,
+    or clean baselines).
+  - **Do NOT duplicate the report in Markdown text**: After embedding the HTML
+    report, write only a 1–2 sentence lead-in (verdict, finding counts, and
+    zero-secret confirmation) plus concise follow-up options (or invoke the
+    interactive choice tool). Never repeat the baseline table, findings list,
+    or timeline in plain text. Fall back to the Markdown Scan Report Template
+    only when inline HTML is unavailable.
 
 ## Procedure
 
@@ -183,7 +192,14 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
 
 Respond in the **same language as the user** (translate section headings and
 labels naturally while preserving exact paths, timestamps, signers, hashes, and
-clickable `[basename](file:///absolute/path)` links). Follow this structure:
+clickable `[basename](file:///absolute/path)` links).
+
+If inline HTML is supported, put this structure inside the HTML report—using
+[`report-example.html`](./report-example.html) strictly as a visual reference
+and adapting sections flexibly whenever new or unexpected findings warrant
+it—and **do NOT repeat it in Markdown text** (only include a 1–2 line summary
+and follow-up options alongside the embed). Otherwise, output this Markdown
+structure directly:
 
 ```markdown
 # macOS Security Scan Report

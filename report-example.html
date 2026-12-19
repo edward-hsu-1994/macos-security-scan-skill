@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>macOS Security Scan Report (Example)</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--background, #ffffff);
+    color: var(--foreground, #171717);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .mono {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 12.5px;
+  }
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    max-width: 960px;
+    margin: 24px auto;
+    padding: 0 16px;
+  }
+  .header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border, #e5e7eb);
+  }
+  .title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .meta {
+    margin: 4px 0 0;
+    font-size: 12.5px;
+    color: var(--muted-foreground, #6b7280);
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--border, #e5e7eb);
+    white-space: nowrap;
+  }
+  .badge-ok {
+    background: color-mix(in srgb, var(--chart-2, #16a34a) 14%, transparent);
+    color: var(--chart-2, #15803d);
+    border-color: color-mix(in srgb, var(--chart-2, #16a34a) 35%, transparent);
+  }
+  .badge-med {
+    background: color-mix(in srgb, var(--chart-3, #d97706) 14%, transparent);
+    color: var(--chart-3, #b45309);
+    border-color: color-mix(in srgb, var(--chart-3, #d97706) 35%, transparent);
+  }
+  .badge-low {
+    background: var(--muted, #f3f4f6);
+    color: var(--muted-foreground, #4b5563);
+    border-color: var(--border, #e5e7eb);
+  }
+  .badge-high {
+    background: color-mix(in srgb, var(--destructive, #dc2626) 14%, transparent);
+    color: var(--destructive, #b91c1c);
+    border-color: color-mix(in srgb, var(--destructive, #dc2626) 35%, transparent);
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 10px;
+  }
+  .kpi {
+    background: var(--card, #f9fafb);
+    color: var(--card-foreground, #171717);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 12px 14px;
+  }
+  .kpi-label {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #6b7280);
+    margin-bottom: 4px;
+  }
+  .kpi-val {
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .kpi-sub {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #6b7280);
+    margin-top: 2px;
+  }
+  .section {
+    background: var(--card, #ffffff);
+    color: var(--card-foreground, #171717);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 16px;
+  }
+  .section h2 {
+    margin: 0 0 10px;
+    font-size: 14.5px;
+    font-weight: 600;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th, td {
+    text-align: left;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border, #e5e7eb);
+    vertical-align: top;
+  }
+  th {
+    font-weight: 600;
+    color: var(--muted-foreground, #6b7280);
+    font-size: 12px;
+  }
+  tr:last-child td { border-bottom: none; }
+  .finding {
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 12px 14px;
+    margin-bottom: 10px;
+    background: var(--background, #ffffff);
+  }
+  .finding:last-child { margin-bottom: 0; }
+  .finding-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .finding-title {
+    font-weight: 600;
+    font-size: 13.5px;
+  }
+  .finding-grid {
+    display: grid;
+    grid-template-columns: 88px 1fr;
+    gap: 4px 10px;
+    font-size: 12.5px;
+  }
+  .finding-k {
+    color: var(--muted-foreground, #6b7280);
+    font-weight: 500;
+  }
+  .finding-v {
+    word-break: break-word;
+  }
+  details summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 13.5px;
+    padding: 4px 0;
+    list-style: revert;
+  }
+  details summary:hover {
+    color: var(--primary, #2563eb);
+  }
+  .low-list {
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .low-item {
+    border-top: 1px solid var(--border, #e5e7eb);
+    padding-top: 8px;
+    font-size: 12.5px;
+  }
+  .low-item:first-child { border-top: none; padding-top: 0; }
+  .coverage-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    font-size: 12.5px;
+    color: var(--muted-foreground, #6b7280);
+  }
+  .coverage-row strong {
+    color: var(--foreground, #171717);
+  }
+  a {
+    color: var(--primary, #2563eb);
+    text-decoration: none;
+  }
+  a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div>
+      <h1 class="title">macOS Security Scan Report (Anonymized Example)</h1>
+      <p class="meta mono">example-mac.local · macOS 15.x (arm64) · User: demo_user (root=false) · Mode: standard · 2026-01-15 10:30:00</p>
+    </div>
+    <span class="badge badge-ok">No Compromise Detected · Confidence: Medium</span>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">HIGH</div>
+      <div class="kpi-val" style="color:var(--chart-2,#15803d)">0</div>
+      <div class="kpi-sub">No stealer/malware indicators</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">MEDIUM</div>
+      <div class="kpi-val" style="color:var(--chart-3,#b45309)">3</div>
+      <div class="kpi-sub">Vendor/tooling/history items</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">LOW</div>
+      <div class="kpi-val">6</div>
+      <div class="kpi-sub">Hygiene notes &amp; vendor quirks</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Credentials Opened</div>
+      <div class="kpi-val" style="color:var(--chart-2,#15803d)">0</div>
+      <div class="kpi-sub">Zero-Secret-Leak</div>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>Scan Coverage</h2>
+    <div class="coverage-row">
+      <span><strong>Full Disk Access:</strong> No (some ~/Library areas unreadable; confidence rated Medium)</span>
+      <span><strong>Persistence:</strong> 24 plists (5 stubs) + 3 app-bundled, 2 helpers, 6+2 shell</span>
+      <span><strong>Processes:</strong> 620 (54 non-system)</span>
+      <span><strong>Implants/Staging:</strong> 64 ~ dot-entries, 180 staging</span>
+      <span><strong>Shell History:</strong> 1,850 lines</span>
+      <span><strong>Dev/AI:</strong> 28 tools, 12 config files, 24 hooks, 2 MCP servers</span>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>1. System Security Baseline</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:28%">Control</th>
+          <th style="width:20%">Status</th>
+          <th>Assessment</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>SIP (<span class="mono">csrutil</span>)</td><td><span class="badge badge-ok">Enabled</span></td><td>OK</td></tr>
+        <tr><td>Gatekeeper (<span class="mono">spctl</span>)</td><td><span class="badge badge-ok">Enabled</span></td><td>OK</td></tr>
+        <tr><td>FileVault</td><td><span class="badge badge-ok">On</span></td><td>OK</td></tr>
+        <tr><td>Application Firewall</td><td><span class="badge badge-ok">Enabled</span></td><td>OK</td></tr>
+        <tr><td>XProtect</td><td><span class="badge badge-ok">5300</span></td><td>OK (example version)</td></tr>
+        <tr><td>Managed Browser Policies</td><td><span class="badge badge-low">None</span></td><td>No forced browser policies found in <span class="mono">/Library/Managed Preferences</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <h2>2. Medium-Priority Findings (3 — Assessed as Benign / User History)</h2>
+
+    <div class="finding">
+      <div class="finding-head">
+        <span class="badge badge-med">MEDIUM</span>
+        <span class="finding-title">Third-party security app fails strict sealed-resource verification</span>
+        <a class="mono" href="file:///Library/LaunchAgents/com.vendor.security.agent.plist">com.vendor.security.agent.plist</a>
+      </div>
+      <div class="finding-grid">
+        <div class="finding-k">Timestamp</div>
+        <div class="finding-v mono">plist created 2025-11-02 09:15:00; modified resource DefaultConfig.plist 2026-01-05 14:20:00</div>
+        <div class="finding-k">Evidence</div>
+        <div class="finding-v mono">Target: /Library/Application Support/VendorSecurity/AgentUI.app/Contents/MacOS/AgentUI · Signer: Developer ID Application: Example Security Inc. (TEAMID0001) · PID 1204 (state=running) · Failing resource: Contents/Resources/DefaultConfig.plist (root:wheel 0644)</div>
+        <div class="finding-k">Assessment</div>
+        <div class="finding-v"><strong>Likely benign vendor update quirk.</strong> The main binary and frameworks pass valid Developer ID verification; only <span class="mono">DefaultConfig.plist</span> was updated without re-sealing. Reinstall or update the vendor app to clear the warning.</div>
+      </div>
+    </div>
+
+    <div class="finding">
+      <div class="finding-head">
+        <span class="badge badge-med">MEDIUM</span>
+        <span class="finding-title">Homebrew Python ad-hoc signature warning</span>
+        <a class="mono" href="file:///opt/homebrew/Cellar/python@3.13/3.13.x/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python">Python (3.13.x)</a>
+      </div>
+      <div class="finding-grid">
+        <div class="finding-k">Timestamp</div>
+        <div class="finding-v mono">PID 8420 started 2026-01-15 10:25:10</div>
+        <div class="finding-k">Evidence</div>
+        <div class="finding-v mono">Parent: cli-tool (4102) · Signer: adhoc · Homebrew INSTALL_RECEIPT.json present · Error: code has no resources but signature indicates they must be present</div>
+        <div class="finding-k">Assessment</div>
+        <div class="finding-v"><strong>Benign false positive.</strong> Managed Apple Silicon Homebrew Python keg (<span class="mono">INSTALL_RECEIPT.json</span> verified), launched by a local developer tool.</div>
+      </div>
+    </div>
+
+    <div class="finding">
+      <div class="finding-head">
+        <span class="badge badge-med">MEDIUM</span>
+        <span class="finding-title">Shell history: Gatekeeper quarantine bypass</span>
+      </div>
+      <div class="finding-grid">
+        <div class="finding-k">Evidence</div>
+        <div class="finding-v mono">
+          <code>sudo xattr -rd com.apple.quarantine /Applications/ExampleOSS.app</code> (count: 2 across 1 history file)<br>
+          Note: target app is no longer present
+        </div>
+        <div class="finding-k">Assessment</div>
+        <div class="finding-v"><strong>Historical user action.</strong> Manual Gatekeeper quarantine removal for an unsigned/open-source app. No matching recent (14-day) downloads or persistence items found.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <details>
+      <summary>3. Low-Priority &amp; Hygiene Notes (6 — click to expand)</summary>
+      <ul class="low-list">
+        <li class="low-item"><span class="badge badge-low">LOW</span> <strong class="mono">.ses</strong> — <a class="mono" href="file:///private/var/tmp/.ses">/private/var/tmp/.ses</a> (51B, root:wheel 0644, 2026-01-02 08:00:00). Metadata only; no shell commands or downloads within ±15m. Common session marker file.</li>
+        <li class="low-item"><span class="badge badge-low">LOW</span> <strong>App bundle in staging folder</strong> — <a class="mono" href="file:///private/tmp/build-out/DemoApp.app">/private/tmp/build-out/DemoApp.app</a> (2026-01-10 16:40:00). Valid Developer ID + notarization (stapled): <span class="mono">com.example.demoapp / Example Developer (TEAMID0002)</span>, likely a local build artifact.</li>
+        <li class="low-item"><span class="badge badge-low">LOW</span> <strong>LaunchDaemon wrapper script</strong> — <a class="mono" href="file:///Library/LaunchDaemons/com.example.vpn.plist">com.example.vpn.plist</a> (2024-05-12). Unsigned <span class="mono">launch.sh</span> only execs a validly signed binary (<span class="mono">Example VPN Inc. (TEAMID0003)</span>); benign vendor pattern.</li>
+        <li class="low-item"><span class="badge badge-low">LOW</span> <strong>Plaintext secret in shell startup</strong> — <a class="mono" href="file:///Users/demo_user/.zshrc">/Users/demo_user/.zshrc:14</a> exports <span class="mono">EXAMPLE_API_KEY</span> (value not read or printed). Consider moving it to macOS Keychain or a secret manager.</li>
+        <li class="low-item"><span class="badge badge-low">LOW</span> <strong>Self-updating vendor apps</strong> — <span class="mono">ExampleLauncher</span> / <span class="mono">Helper</span> retain valid Developer ID signatures despite modified sealed resources after auto-updates.</li>
+        <li class="low-item"><span class="badge badge-low">LOW</span> <strong>Unexpanded PATH entry</strong> — <span class="mono">~/.local/bin</span> (position 12). Unexpanded <span class="mono">~</span> resolves relative to cwd; prefer <span class="mono">$HOME/.local/bin</span>.</li>
+      </ul>
+    </details>
+  </div>
+
+  <div class="section">
+    <h2>4. Timeline &amp; Recent Context (Last 14 Days)</h2>
+    <table>
+      <tbody>
+        <tr><td style="width:28%"><strong>Suspected Compromise Time</strong></td><td>None identified</td></tr>
+        <tr><td><strong>New Persistence Items (14d)</strong></td><td>0</td></tr>
+        <tr><td><strong>Installer Downloads (QuarantineEventsV2)</strong></td><td>0</td></tr>
+        <tr><td><strong>Dev Toolchain Verification</strong></td><td>28 verified (0 flagged; 4 expected ad-hoc; 8 package-manager scripts)</td></tr>
+        <tr><td><strong>AI Agent Config Audit</strong></td><td>12 config files, 24 hooks/statuslines, 2 MCP servers (0 unpinned auto-fetch npx/uvx)</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+</body>
+</html>
