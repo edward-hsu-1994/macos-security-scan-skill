@@ -772,6 +772,107 @@ def _policy_value_summary(key: str, val: Any) -> Any:
     return "(set)"  # never dump other values (may contain enrollment tokens)
 
 
+HIGH_VALUE_HOSTS = (
+    "apple.com", "icloud.com", "github.com", "raw.githubusercontent.com", "pypi.org", "files.pythonhosted.org",
+    "npmjs.org", "registry.npmjs.org", "brew.sh", "formulae.brew.sh", "google.com", "googleapis.com",
+    "anthropic.com", "openai.com", "claude.ai", "1password.com", "virustotal.com", "malwarebytes.com",
+    "okta.com", "auth0.com",
+)
+LOOPBACK_IPS = {"127.0.0.1", "::1", "0.0.0.0", "::", "fe80::1%lo0"}
+
+
+def scan_etc_hosts(path: str = "/etc/hosts") -> list:
+    """Detect /etc/hosts hijacking or blocking of high-value security, package, and AI domains."""
+    findings: list = []
+    txt = safe_read_text(path, 262144, "/etc/hosts")
+    if not txt:
+        return findings
+    for idx, line in enumerate(txt.splitlines(), 1):
+        s = line.split("#", 1)[0].strip()
+        if not s:
+            continue
+        parts = s.split()
+        if len(parts) < 2:
+            continue
+        ip, hosts = parts[0], [h.lower().rstrip(".") for h in parts[1:]]
+        flagged = [h for h in hosts if any(h == hv or h.endswith("." + hv) for hv in HIGH_VALUE_HOSTS)]
+        if flagged:
+            is_loopback = ip in LOOPBACK_IPS
+            sev = LOW if is_loopback else HIGH
+            desc = "blocks security/update/package domain" if is_loopback else "redirects high-value domain to a non-loopback IP"
+            findings.append(finding(sev, "baseline", "hosts_file_hijack",
+                                    f"/etc/hosts {desc}: {', '.join(flagged[:5])}",
+                                    path=f"{path}:{idx}", ip=ip, domains=flagged[:10]))
+    return findings
+
+
+def parse_scutil_proxy(out: str) -> tuple:
+    """Parse `scutil --proxy` output into (active_proxies_dict, findings)."""
+    kv: dict = {}
+    for line in out.splitlines():
+        m = re.match(r"^\s*([A-Za-z0-9_]+)\s*:\s*(.+?)\s*$", line)
+        if m:
+            kv[m.group(1)] = m.group(2)
+    active: dict = {}
+    findings: list = []
+    for kind, en_k, host_k, port_k in (
+        ("http", "HTTPEnable", "HTTPProxy", "HTTPPort"),
+        ("https", "HTTPSEnable", "HTTPSProxy", "HTTPSPort"),
+        ("socks", "SOCKSEnable", "SOCKSProxy", "SOCKSPort"),
+    ):
+        if kv.get(en_k) == "1" and kv.get(host_k):
+            host = kv[host_k]
+            port = kv.get(port_k, "")
+            active[kind] = f"{host}:{port}" if port else host
+            is_local = host.lower() in ("localhost", "127.0.0.1", "::1")
+            sev = LOW if is_local else MEDIUM
+            code = "system_proxy_local" if is_local else "system_proxy_external"
+            findings.append(finding(sev, "baseline", code,
+                                    f"System {kind.upper()} proxy is enabled ({active[kind]})",
+                                    proxy_type=kind, target=active[kind]))
+    if kv.get("ProxyAutoConfigEnable") == "1" and kv.get("ProxyAutoConfigURLString"):
+        pac = redact_url(kv["ProxyAutoConfigURLString"])
+        active["pac"] = pac
+        is_local = False
+        try:
+            u = urllib.parse.urlsplit(kv["ProxyAutoConfigURLString"])
+            is_local = (u.hostname or "").lower() in ("localhost", "127.0.0.1", "::1")
+        except ValueError:
+            pass
+        sev = LOW if is_local else MEDIUM
+        findings.append(finding(sev, "baseline", "system_proxy_pac",
+                                "System PAC (Proxy Auto-Config) URL is enabled",
+                                url=pac))
+    return active, findings
+
+
+def parse_trust_settings(out: str) -> list:
+    """Extract custom certificate names from `security dump-trust-settings -d` (Admin domain only)."""
+    certs: list = []
+    for line in out.splitlines():
+        m = re.match(r"^\s*Cert\s+\d+:\s*(.+?)\s*$", line)
+        if m:
+            certs.append(m.group(1)[:120])
+    return certs
+
+
+def parse_system_extensions(out: str) -> list:
+    """Extract active (activated enabled) macOS System Extensions from `systemextensionsctl list`."""
+    exts: list = []
+    cur_type = ""
+    for line in out.splitlines():
+        m_hdr = re.match(r"^---\s+(\S+)", line.strip())
+        if m_hdr:
+            cur_type = m_hdr.group(1)
+            continue
+        if "[activated enabled]" not in line:
+            continue
+        parts = [p.strip() for p in line.split("\t") if p.strip()]
+        if len(parts) >= 5:
+            exts.append({"type": cur_type, "team_id": parts[2], "bundle_id": parts[3], "name": parts[4]})
+    return exts
+
+
 def check_baseline() -> dict:
     findings: list = []
     info: dict = {
@@ -868,6 +969,31 @@ def check_baseline() -> dict:
                         f"Managed browser policy for {dom} forces extensions/proxy/search (verify it is your MDM)",
                         path=full, policies=risky))
     info["managed_preference_domains"] = sorted(set(managed_domains))
+
+    # Network & MITM posture (read-only, zero-secret)
+    findings.extend(scan_etc_hosts())
+    net_jobs = {
+        "proxy": IO_POOL.submit(run_cmd, ["scutil", "--proxy"], 10),
+        "trust": IO_POOL.submit(run_cmd, ["security", "dump-trust-settings", "-d"], 10),
+        "sysext": IO_POOL.submit(run_cmd, ["systemextensionsctl", "list"], 10),
+    }
+    prc, pout, _ = net_jobs["proxy"].result()
+    if prc == 0 and pout:
+        active_proxies, proxy_findings = parse_scutil_proxy(pout)
+        info["active_proxies"] = active_proxies
+        findings.extend(proxy_findings)
+    trc, tout, _ = net_jobs["trust"].result()
+    if trc == 0 and tout:
+        custom_cas = parse_trust_settings(tout)
+        info["custom_admin_root_cas"] = custom_cas[:20]
+        if custom_cas:
+            findings.append(finding(LOW, "baseline", "custom_admin_root_ca",
+                                    f"Custom Admin Trust Settings certificates present ({len(custom_cas)} — verify MDM/local dev CA)",
+                                    certificates=custom_cas[:10]))
+    src, sout, _ = net_jobs["sysext"].result()
+    if src == 0 and sout:
+        info["active_system_extensions"] = parse_system_extensions(sout)
+
     return {"info": info, "findings": findings}
 
 
@@ -1489,6 +1615,60 @@ def check_persistence(since_epoch: float) -> dict:
         findings.append(finding(MEDIUM, "persistence", "startup_item", "Legacy StartupItem present",
                                 path=os.path.join("/Library/StartupItems", x)))
 
+    # Authorization plugins (/Library/Security/SecurityAgentPlugins — run at loginwindow and see plaintext login password)
+    auth_plugins: list = []
+    ap_dir = "/Library/Security/SecurityAgentPlugins"
+    if os.path.isdir(ap_dir):
+        try:
+            ap_names = sorted(x for x in os.listdir(ap_dir) if not x.startswith("."))
+        except OSError:
+            ap_names = []
+        for ap_name in ap_names:
+            ap_path = os.path.join(ap_dir, ap_name)
+            try:
+                st = os.lstat(ap_path)
+            except OSError:
+                continue
+            bt = birth(st)
+            target_bin = _resolve_app_executable(ap_path) if os.path.isdir(ap_path) else ap_path
+            cs = inspect_codesign(os.path.realpath(target_bin)) if os.path.exists(target_bin) else {}
+            cls = sig_class(cs)
+            auth_plugins.append({"path": ap_path, "btime": fmt_ts(bt), **sig_summary(cs)})
+            if cls in TRUSTED_SIG:
+                findings.append(finding(LOW, "persistence", "authorization_plugin_present",
+                                        "Third-party Authorization Plugin installed (runs at loginwindow; verify corporate SSO/MDM)",
+                                        path=ap_path, time_epoch=bt, signer=signer_label(cs)))
+            else:
+                findings.append(finding(HIGH, "persistence", "authorization_plugin_untrusted",
+                                        f"Authorization Plugin has untrusted ({cls}) signature (can capture login password)",
+                                        path=ap_path, time_epoch=bt, signer=signer_label(cs),
+                                        sha256=safe_sha256(target_bin) if os.path.isfile(target_bin) else None))
+
+    # System-level browser External Extensions (never opens user profile dirs in ~/Library)
+    ext_dirs = (
+        "/Library/Application Support/Google/Chrome/External Extensions",
+        "/Library/Application Support/Microsoft Edge/External Extensions",
+        "/Library/Application Support/BraveSoftware/Brave-Browser/External Extensions",
+        "/Library/Application Support/Mozilla/Extensions",
+    )
+    for ed in ext_dirs:
+        if not os.path.isdir(ed):
+            continue
+        try:
+            efiles = sorted(x for x in os.listdir(ed) if not x.startswith("."))
+        except OSError:
+            continue
+        for ef in efiles[:30]:
+            ep = os.path.join(ed, ef)
+            detail: dict = {}
+            if ef.endswith(".json") and os.path.isfile(ep):
+                jdata = safe_load_json(ep, "system browser external extensions", 65536)
+                if isinstance(jdata, dict) and jdata.get("external_update_url"):
+                    detail["update_url"] = redact_url(jdata["external_update_url"])
+            findings.append(finding(MEDIUM, "persistence", "browser_external_extension",
+                                    "System-wide browser External Extension force-installed outside browser store",
+                                    path=ep, **detail))
+
     # Crontab (lines are Tier 2: may contain secrets)
     crontab_count = 0
     cron_cmds = [["crontab", "-l"]]
@@ -1532,6 +1712,7 @@ def check_persistence(since_epoch: float) -> dict:
             "app_bundled_services": len(bundled),
             "app_login_items": len(login_items),
             "privileged_helpers": len(helpers),
+            "authorization_plugins": len(auth_plugins),
             "crontab_entries": crontab_count,
             "rc_files_scanned": len(rc_res["rc_files"]),
             "sourced_files_scanned": len(rc_res["sourced_files"]),
@@ -1541,6 +1722,7 @@ def check_persistence(since_epoch: float) -> dict:
         "app_bundled": bundled,
         "login_items": login_items,
         "privileged_helpers": helpers,
+        "authorization_plugins": auth_plugins,
         "rc_files": rc_res["rc_files"],
         "sourced_files": rc_res["sourced_files"],
         "non_apple_launchctl_jobs": non_apple_jobs,
@@ -2729,17 +2911,90 @@ def scan_agent_configs() -> dict:
     return {"findings": findings, "records": records, "files": files}
 
 
+PTH_SUSPICIOUS_RE = re.compile(
+    r"(?:\b(?:exec|eval|subprocess|urllib|requests|http\.client|socket|b64decode|base64|os\.system|os\.popen)\b"
+    r"|/tmp/|/private/tmp/|/Users/Shared/|curl\b|wget\b)",
+    re.I,
+)
+
+
+def scan_python_pth_files(site_dirs: Any = None) -> dict:
+    """Detect malicious code execution via `import ...` lines in Python site-packages/*.pth files."""
+    findings: list = []
+    scanned = 0
+    if STRICT_PRIVACY:
+        _SKIPPED_TIER2.add("Python .pth files")
+        return {"findings": findings, "scanned": 0}
+    if site_dirs is None:
+        cand_globs = [
+            HOME / "Library/Python",
+            HOME / ".local/lib",
+            Path("/opt/homebrew/lib"),
+            Path("/usr/local/lib"),
+            Path("/Library/Frameworks/Python.framework/Versions"),
+        ]
+        dirs: list = []
+        for base in cand_globs:
+            if not base.is_dir():
+                continue
+            try:
+                for p in base.glob("*/*/*site-packages"):
+                    if p.is_dir():
+                        dirs.append(p)
+                for p in base.glob("*/*site-packages"):
+                    if p.is_dir():
+                        dirs.append(p)
+                for p in base.glob("*/site-packages"):
+                    if p.is_dir():
+                        dirs.append(p)
+            except OSError:
+                continue
+        seen_dirs: set = set()
+        site_dirs = []
+        for d in dirs:
+            rp = os.path.realpath(d)
+            if rp not in seen_dirs:
+                seen_dirs.add(rp)
+                site_dirs.append(Path(rp))
+    for sd in site_dirs:
+        if scanned >= 200:
+            break
+        try:
+            pths = sorted(Path(sd).glob("*.pth"))
+        except OSError:
+            continue
+        for pth in pths:
+            if scanned >= 200:
+                break
+            scanned += 1
+            txt = safe_read_text(pth, 16384, "Python .pth files")
+            if not txt:
+                continue
+            for idx, line in enumerate(txt.splitlines(), 1):
+                s = line.strip()
+                if not s.startswith(("import ", "import\t")):
+                    continue
+                if SUSPICIOUS_CMD_RE.search(s) or PTH_SUSPICIOUS_RE.search(s):
+                    findings.append(finding(HIGH, "toolchain", "python_pth_suspicious_exec",
+                                            "Python .pth file executes suspicious code automatically on interpreter startup",
+                                            path=f"{pth}:{idx}", line=redact(s)[:220]))
+                    break
+    return {"findings": findings, "scanned": scanned}
+
+
 def check_toolchain() -> dict:
     # Separate pool: these sub-jobs themselves fan out into IO_POOL (avoid nested-pool starvation).
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
         jobs = {
             "history": ex.submit(scan_history),
             "tools": ex.submit(scan_dev_tools),
             "git": ex.submit(scan_git_config),
             "agents": ex.submit(scan_agent_configs),
+            "pth": ex.submit(scan_python_pth_files),
         }
         res = {k: v.result() for k, v in jobs.items()}
-    findings = res["history"]["findings"] + res["tools"]["findings"] + res["git"]["findings"] + res["agents"]["findings"]
+    findings = (res["history"]["findings"] + res["tools"]["findings"] + res["git"]["findings"]
+                + res["agents"]["findings"] + res["pth"]["findings"])
     recs = res["tools"]["records"]
     agents = res["agents"]["records"]
     return {
@@ -2909,12 +3164,17 @@ def render_text(report: dict, verbose: bool = False) -> str:
     p, i, pr, t = (report["persistence"]["stats"], report["implants"]["stats"],
                    report["processes"]["stats"], report["toolchain"]["stats"])
     staging = sum(i["staging_entries_scanned"].values())
+    trunc = i.get("staging_truncated") or []
     L.append(f"- Scanned: {p['launchd_plists']} launchd plists ({p['empty_stubs']} stubs) + {p['app_bundled_services']} app-bundled, "
              f"{p['privileged_helpers']} helpers, {p['rc_files_scanned']}+{p['sourced_files_scanned']} shell startup files | "
-             f"{i['home_dot_entries']} ~ dot-entries, {staging} staging entries | "
-             f"{pr['processes']} processes ({pr['non_system_executables']} non-system exes) | "
+             f"{i['home_dot_entries']} ~ dot-entries, {staging} staging entries"
+             + (f" (truncated: {', '.join(trunc)})" if trunc else "")
+             + f" | {pr['processes']} processes ({pr['non_system_executables']} non-system exes) | "
              f"{t['history_lines']} history lines | {t['dev_tools_verified'] + t['dev_tools_expected_adhoc'] + t['dev_tools_managed_scripts'] + t['dev_tools_flagged']} dev tools | "
              f"{t['agent_hooks']} agent hooks, {t['agent_mcp_servers']} MCP servers")
+    sysexts = b.get("active_system_extensions") or []
+    if sysexts:
+        L.append("- Active System Extensions: " + "; ".join(f"{e['name']} ({e['team_id']})" for e in sysexts[:12]))
     for chk in ("baseline", "persistence", "implants", "processes", "toolchain"):
         if report[chk].get("error"):
             L.append(f"- ERROR in {chk}: {report[chk]['error']}")
