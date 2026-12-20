@@ -47,6 +47,7 @@ Python 3.8+ standard library only.
 from __future__ import annotations
 
 import argparse
+import atexit
 import concurrent.futures
 import datetime
 import fnmatch
@@ -64,6 +65,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -103,10 +105,29 @@ HIGH, MEDIUM, LOW, INFO = "high", "medium", "low", "info"
 SEV_ORDER = {HIGH: 0, MEDIUM: 1, LOW: 2, INFO: 3}
 
 STRICT_PRIVACY = False
+_STATE_LOCK = threading.Lock()
 _SKIPPED_TIER2: set = set()
 _BLOCKED_READS: set = set()
 
+
+def _reset_run_state() -> None:
+    with _STATE_LOCK:
+        _SKIPPED_TIER2.clear()
+        _BLOCKED_READS.clear()
+
+
+def _record_skipped_tier2(purpose: str) -> None:
+    with _STATE_LOCK:
+        _SKIPPED_TIER2.add(purpose)
+
+
+def _record_blocked_read(path: str) -> None:
+    with _STATE_LOCK:
+        _BLOCKED_READS.add(path)
+
+
 IO_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=12)
+atexit.register(IO_POOL.shutdown, wait=False)
 
 
 # ===========================================================================
@@ -215,7 +236,7 @@ def is_sensitive_path(path: Any, home: Any = None) -> bool:
 
 def _guard(path: Any) -> None:
     if is_sensitive_path(path):
-        _BLOCKED_READS.add(str(path))
+        _record_blocked_read(str(path))
         raise SensitiveReadBlocked(str(path))
 
 
@@ -245,7 +266,7 @@ def safe_read_head(path: Any, n: int = 512) -> Any:
 def safe_read_text(path: Any, max_bytes: int = 262144, purpose: str = "text", allow_in_strict: bool = False) -> Any:
     """Tier 2 read: may incidentally contain secrets; callers must only emit redacted fields."""
     if STRICT_PRIVACY and not allow_in_strict:
-        _SKIPPED_TIER2.add(purpose)
+        _record_skipped_tier2(purpose)
         return None
     try:
         _guard(path)
@@ -1743,7 +1764,7 @@ def check_persistence(since_epoch: float) -> dict:
             crontab_count += len(lines)
             for ln in lines:
                 if STRICT_PRIVACY:
-                    _SKIPPED_TIER2.add("crontab lines")
+                    _record_skipped_tier2("crontab lines")
                     findings.append(finding(LOW, "persistence", "crontab_entry", "Crontab entry (content hidden in strict mode)"))
                     continue
                 sev = HIGH if SUSPICIOUS_CMD_RE.search(ln) else LOW
@@ -2148,7 +2169,7 @@ def check_processes(deep: bool = False) -> dict:
     exclude = {me} | {p for p, v in procs.items() if v["ppid"] == me}
     args_map: dict = {}
     if STRICT_PRIVACY:
-        _SKIPPED_TIER2.add("process arguments")
+        _record_skipped_tier2("process arguments")
     else:
         rc2, out2, _ = run_cmd(["ps", "-axww", "-o", "pid=,args="], timeout=15)
         if rc2 == 0:
@@ -2773,7 +2794,7 @@ def scan_git_config() -> dict:
     findings: list = []
     keys: list = []
     if STRICT_PRIVACY:
-        _SKIPPED_TIER2.add("git config values")
+        _record_skipped_tier2("git config values")
         return {"findings": findings, "keys": keys}
     for scope_name, key, val in _iter_git_config_entries():
         key_l = key.lower()
@@ -3021,7 +3042,7 @@ def scan_agent_configs() -> dict:
     findings: list = []
     records: list = []
     if STRICT_PRIVACY:
-        _SKIPPED_TIER2.add("AI agent configs")
+        _record_skipped_tier2("AI agent configs")
         return {"findings": findings, "records": records, "files": []}
     files: list = []
     for rel, _tool in AGENT_CONFIG_FILES:
@@ -3069,7 +3090,7 @@ def scan_python_pth_files(site_dirs: Any = None) -> dict:
     findings: list = []
     scanned = 0
     if STRICT_PRIVACY:
-        _SKIPPED_TIER2.add("Python .pth files")
+        _record_skipped_tier2("Python .pth files")
         return {"findings": findings, "scanned": 0}
     if site_dirs is None:
         cand_globs = [
@@ -3177,7 +3198,7 @@ INSTALLER_EXT_RE = re.compile(r"\.(?:dmg|pkg|mpkg|zip|app|command|terminal|sh|sc
 
 def query_quarantine(start: float, end: float, installers_only: bool = False, limit: int = 200) -> tuple:
     if STRICT_PRIVACY:
-        _SKIPPED_TIER2.add("QuarantineEventsV2 download history")
+        _record_skipped_tier2("QuarantineEventsV2 download history")
         return [], "skipped in strict-privacy mode"
     if not QDB.exists():
         return [], "QuarantineEventsV2 not found"
@@ -3688,8 +3709,7 @@ def main(argv: Any = None) -> int:
         print("Error: macos-security-scan requires macOS (darwin).", file=sys.stderr)
         return 2
     STRICT_PRIVACY = bool(args.strict_privacy)
-    _SKIPPED_TIER2.clear()
-    _BLOCKED_READS.clear()
+    _reset_run_state()
 
     report = build_report(args)
     if args.format == "json":
