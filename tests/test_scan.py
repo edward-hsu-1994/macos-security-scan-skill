@@ -50,6 +50,15 @@ class TestPrivacyGuard(unittest.TestCase):
         for p in ("/etc/kcpassword", "/Library/Keychains/System.keychain"):
             self.assertTrue(scan.is_sensitive_path(p, home=h), p)
 
+    def test_case_insensitive_sensitive_paths_detected(self):
+        """macOS APFS is case-insensitive by default; mixed-case aliases must still be blocked."""
+        h = self.home
+        for rel in (".SSH/config", ".Aws/Credentials", "library/keychains/login.keychain-db",
+                    "LIBRARY/Safari/Bookmarks.plist", "Library/application support/Google/Chrome/Default/History"):
+            self.assertTrue(scan.is_sensitive_path(h / rel, home=h), rel)
+        for p in ("/LIBRARY/Keychains/System.keychain", "/ETC/kcpassword", "/Private/Etc/Master.Passwd"):
+            self.assertTrue(scan.is_sensitive_path(p, home=h), p)
+
     def test_non_sensitive_paths(self):
         h = self.home
         for rel in (".zshrc", ".zsh_history", "Library/LaunchAgents/com.example.plist", ".local/bin/tool",
@@ -116,13 +125,17 @@ class TestSourceAudit(unittest.TestCase):
                 if isinstance(fn, ast.Name) and fn.id == "open":
                     name = "open"
                 elif isinstance(fn, ast.Attribute):
-                    if fn.attr in ("read_text", "read_bytes", "open") and not (
-                            isinstance(fn.value, ast.Name) and fn.value.id in ("os",)):
-                        name = fn.attr
-                    if fn.attr == "connect" and isinstance(fn.value, ast.Name) and fn.value.id == "sqlite3":
+                    mod = fn.value.id if isinstance(fn.value, ast.Name) else None
+                    if fn.attr in ("read_text", "read_bytes", "open"):
+                        name = f"{mod}.{fn.attr}" if mod else fn.attr
+                    if fn.attr == "connect" and mod == "sqlite3":
                         name = "sqlite3.connect"
-                    if fn.attr == "load" and isinstance(fn.value, ast.Name) and fn.value.id == "plistlib":
+                    if fn.attr == "load" and mod == "plistlib":
                         name = "plistlib.load"
+                    if fn.attr == "ZipFile" and mod == "zipfile":
+                        name = "zipfile.ZipFile"
+                    if fn.attr in ("read_file", "readfp"):
+                        name = fn.attr
                 if name and not (set(func_stack) & self.ALLOWED):
                     violations.append(f"{name} at line {node.lineno} in {func_stack[-1] if func_stack else '<module>'}")
             for child in ast.iter_child_nodes(node):
@@ -133,8 +146,8 @@ class TestSourceAudit(unittest.TestCase):
 
     def test_no_secret_dumping_commands(self):
         src = SCAN_PATH.read_text()
-        for bad in ('"printenv"', '["env"', '"find-generic-password", "-w"', '"dump-keychain"]', '"sfltool"',
-                    '["defaults", "read"'):
+        for bad in ('"printenv"', '["env"', '"find-generic-password", "-w"', '"find-internet-password", "-w"',
+                    '"dump-keychain"]', '"sfltool"', '["defaults", "read"', '"eww"', '"-E"'):
             self.assertNotIn(bad, src)
 
 

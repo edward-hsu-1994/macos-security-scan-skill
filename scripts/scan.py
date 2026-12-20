@@ -193,18 +193,22 @@ def _path_candidates(path: Any) -> list:
 
 
 def is_sensitive_path(path: Any, home: Any = None) -> bool:
-    """True if `path` (or its symlink target) is a credential store we must never open."""
+    """True if `path` (or its symlink target) is a credential store we must never open.
+    Uses case-folded comparisons so case-insensitive APFS aliases (e.g. ~/.SSH or ~/library/keychains) cannot bypass the guard."""
     home_s = os.path.abspath(str(home or HOME_S))
+    sep = os.sep
     for cand in _path_candidates(path):
-        name = os.path.basename(cand).lower()
+        name = os.path.basename(cand).casefold()
         if any(fnmatch.fnmatchcase(name, g) for g in SENSITIVE_NAME_GLOBS):
             return True
+        cand_cf = cand.casefold()
         for d in SENSITIVE_HOME_DIRS:
-            full = os.path.join(home_s, d)
-            if cand == full or cand.startswith(full + os.sep):
+            full_cf = os.path.join(home_s, d).casefold()
+            if cand_cf == full_cf or cand_cf.startswith(full_cf + sep):
                 return True
         for pre in SENSITIVE_ABS_PREFIXES:
-            if cand == pre or cand.startswith(pre + os.sep):
+            pre_cf = pre.casefold()
+            if cand_cf == pre_cf or cand_cf.startswith(pre_cf + sep):
                 return True
     return False
 
