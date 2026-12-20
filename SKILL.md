@@ -88,7 +88,9 @@ exposes interactive UI tools, use them to improve visibility and interaction
     scan actually finds (e.g., expand prominent `HIGH` / compromise-timeline /
     IOC blocks when active threats appear, or add/omit sections for unusual
     findings such as managed policies, hijacked `$PATH`, suspicious MCP hooks,
-    or clean baselines).
+    or clean baselines). Because sandboxed HTML iframes often block `file://`
+    navigation, include one-click copy-path buttons alongside file paths and
+    severity filter pills when there are multiple findings.
   - **Do NOT duplicate the report in Markdown text**: After embedding the HTML
     report, write only a 1–2 sentence lead-in (verdict, finding counts, and
     zero-secret confirmation) plus 2–4 concise, read-only-first next-step
@@ -135,7 +137,8 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
   `~/Library/LaunchAgents` (hidden plists, writable root services, `DYLD_*`
   injection, `ProgramArguments`, wrapper launchers like `open`/`nohup`/`arch`,
   shebangless interpreter scripts, Apple impersonation, script `exec` chain
-  verification, `gui/<uid>` + headless SSH `user/<uid>` `launchctl` summary),
+  verification, `gui/<uid>` + headless SSH `user/<uid>` `launchctl` summary,
+  and plist-less running `launchctl` job cross-checks),
   app-bundled `SMAppService` binaries & LoginItems (`/Applications`,
   `/Applications/Setapp`, `~/Applications`), `PrivilegedHelperTools`,
   `SecurityAgentPlugins`, system-wide browser External Extensions,
@@ -153,9 +156,10 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
 - **3. Running Processes**: Live executables running from temp folders,
   `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden directories without
   trusted signatures (including executables unlinked/deleted from disk while
-  running), plus active `osascript` password dialogs or Apple Notes/shell
-  exfiltration, `dscl -authonly`, `curl` archive/stdin uploads, reverse shells,
-  and keychain dumps.
+  running), untrusted processes listening on TCP ports (`lsof`), plus active
+  `osascript` password dialogs or Apple Notes/shell exfiltration,
+  `dscl -authonly`, `curl` archive/stdin uploads, reverse shells, and keychain
+  dumps.
 - **4. Developer Toolchain & AI Agents**: Timestamped `zsh` / `bash` / `fish`
   history, `$PATH` & `/etc/paths.d/*` hygiene and shadowing of protected
   commands (`sudo`, `ssh`, `security`, `osascript`, etc. — including inactive
@@ -174,13 +178,18 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
 
 ### 2. Targeted Follow-Up & Cross-macOS Triage Judgment
 
-- For a suspected timestamp or file, run a targeted timeline:
+- For a suspected timestamp, file, tampered app bundle, or baseline drift check:
   ```bash
   "$PY" "$SKILL_DIR/scripts/scan.py" --around "YYYY-MM-DD HH:MM:SS" --window 30
   "$PY" "$SKILL_DIR/scripts/scan.py" --file /path/to/suspicious/file
+  "$PY" "$SKILL_DIR/scripts/scan.py" --deep
+  "$PY" "$SKILL_DIR/scripts/scan.py" --diff /path/to/previous-baseline.json
   ```
-- Pass `--since-days 30` to widen recent context, or `--verbose` only when
-  investigating a specific lead.
+- Pass `--since-days 30` to widen recent context, `--deep` to run full strict
+  `codesign --verify --strict` on running `/Applications` processes (detecting
+  tampered app bundles / Electron `app.asar`), `--diff <prev.json>` to compare
+  against a prior `--format json` snapshot, or `--verbose` when investigating
+  a specific lead.
 - If inspecting a **flagged executable binary** further, use only metadata /
   signature commands (`codesign -dv --verbose=4`, `otool -L`, `xattr -l`,
   `stat -x`, `shasum -a 256`)—never open credential or Tier-2 user files.
@@ -277,3 +286,30 @@ Do **not** execute any remediation until the user explicitly confirms.
   after the report has already been shown (e.g., if the user wants to pick
   among follow-up checks or must explicitly confirm remediation actions), or
   before scanning if privacy mode is genuinely ambiguous.
+
+### 5. Incident Response & Containment Guide *(Only If Active Compromise Is Found)*
+
+Still **read-only until the user explicitly confirms** every destructive step.
+When a scan reveals confirmed `HIGH` active malware or infostealer exfiltration,
+recommend containment in this exact order:
+
+1. **Isolate before deleting**: If active exfiltration, C2 listeners, or a
+   running implant is present, advise disconnecting Wi-Fi / Ethernet first so
+   additional data cannot leave the host while preserving evidence.
+2. **Preserve triage evidence**: Record flagged binary SHA-256 hashes, file
+   paths, timestamps, and the `±30m` timeline before removing artifacts.
+3. **Safe macOS removal order (only after explicit confirmation)**:
+   - Unload LaunchAgents/LaunchDaemons cleanly (`launchctl bootout gui/<uid>
+     <plist>` or `sudo launchctl bootout system <plist>`) **before** deleting
+     the plist so `KeepAlive` does not immediately respawn the implant.
+   - Terminate the remaining PID(s), remove the implant binary/staging folder,
+     and clean any injected lines in shell rc files, Git config, Python `.pth`,
+     or AI agent hooks/MCP configs.
+   - Have the user verify **System Settings → General → Login Items &
+     Extensions** and `profiles list` for rogue BTM entries or MDM profiles.
+4. **Rotate credentials from a separate clean device**: Never rotate passwords
+   or API keys on a Mac that may still have an active implant. Prioritize:
+   macOS login / Apple Account password (especially if a fake `osascript`
+   prompt or `dscl -authonly` ran), browser-saved passwords & active web
+   sessions (revoke cookies), SSH keys, cloud/CLI tokens (AWS, GCP, GitHub,
+   npm, PyPI), password-manager vaults, and crypto wallets.
