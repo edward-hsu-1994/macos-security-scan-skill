@@ -673,5 +673,122 @@ class TestOnlineAdvisoriesUpdatesAndOrchestrator(unittest.TestCase):
         self.assertEqual(res["report"]["stats"]["total_installed"], 1)
 
 
+class TestScanPyIntegrationRenderingAndDiff(unittest.TestCase):
+    def _minimal_report_mocks(self):
+        return (
+            mock.patch.object(scan, "check_baseline", return_value={"findings": [], "info": {
+                "macos": "15.2", "arch": "arm64", "sip": "enabled", "gatekeeper": "enabled",
+                "filevault": "on", "firewall": "enabled", "xprotect": "5280",
+                "full_disk_access": False, "is_root": False,
+            }}),
+            mock.patch.object(scan, "check_persistence", return_value={"findings": []}),
+            mock.patch.object(scan, "check_implants", return_value={"findings": []}),
+            mock.patch.object(scan, "check_processes", return_value={"findings": []}),
+            mock.patch.object(scan, "check_toolchain", return_value={"findings": []}),
+            mock.patch.object(scan, "query_quarantine", return_value=([], None)),
+        )
+
+    def test_default_scan_omits_packages_for_backward_compatibility(self):
+        p0, p1, p2, p3, p4, p5 = self._minimal_report_mocks()
+        with p0, p1, p2, p3, p4, p5:
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = scan.main(["--no-auto-timeline", "--format", "json"])
+            self.assertEqual(rc, 0)
+            rep = json.loads(buf.getvalue())
+        self.assertNotIn("packages", rep)
+        self.assertNotIn("packages", rep["snapshot"])
+        self.assertFalse(rep["meta"].get("packages", False))
+
+    def test_scan_with_packages_strict_privacy_and_text_rendering(self):
+        fake_pkg_res = {
+            "findings": [
+                scan.finding("high", "packages", "pkg_vuln_high",
+                             "Vulnerable PyPI package `urllib3` 2.0.5: GHSA-1234 (CVE-2023-45803) (fixed in 2.0.7)",
+                             ecosystem="PyPI", package="urllib3", installed_version="2.0.5"),
+            ],
+            "report": {
+                "mode": "strict-privacy-offline",
+                "stats": {
+                    "total_installed": 2, "total_vulns": 1, "total_outdated": 1,
+                    "total_deprecated": 0, "total_disabled": 0, "macos_updates_pending": 0,
+                    "osv_detail_truncated": 0,
+                    "by_ecosystem": {"PyPI": {"installed": 2, "outdated": 1, "vulns": 1, "deprecated": 0, "disabled": 0, "truncated": 0}},
+                },
+                "coverage_notes": ["Homebrew CVEs caveat."],
+                "macos_updates": [],
+                "updates": [{"ecosystem": "PyPI", "name": "ruff", "version": "0.7.0", "latest_version": "0.8.2", "source": "uv-tool"}],
+                "errors": [],
+                "inventory": [
+                    {"ecosystem": "PyPI", "name": "urllib3", "version": "2.0.5", "raw_version": "2.0.5", "source": "pip", "sources": ["pip"]},
+                    {"ecosystem": "PyPI", "name": "ruff", "version": "0.7.0", "raw_version": "0.7.0", "source": "uv-tool", "sources": ["uv-tool"]},
+                ],
+            },
+            "skipped_tier2": "package_network_queries",
+        }
+        p0, p1, p2, p3, p4, p5 = self._minimal_report_mocks()
+        with p0, p1, p2, p3, p4, p5, \
+             mock.patch.object(scan, "_invoke_packages_audit", return_value=fake_pkg_res):
+            # 1) Compact JSON omits inventory, records skipped_tier2, does NOT trigger auto-timeline on HIGH CVE
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = scan.main(["--strict-privacy", "--packages", "--format", "json"])
+            self.assertEqual(rc, 0)
+            rep = json.loads(buf.getvalue())
+            self.assertTrue(rep["meta"]["packages"])
+            self.assertIn("package_network_queries", rep["meta"]["skipped_tier2"])
+            self.assertIn("packages", rep)
+            self.assertNotIn("inventory", rep["packages"])
+            self.assertEqual(rep["timelines"], [])
+            self.assertEqual(rep["snapshot"]["packages"], ["PyPI:ruff==0.7.0", "PyPI:urllib3==2.0.5"])
+
+            # 2) Text output includes ## Package Inventory & Updates
+            tbuf = io.StringIO()
+            with mock.patch("sys.stdout", tbuf):
+                scan.main(["--strict-privacy", "--packages"])
+            txt = tbuf.getvalue()
+            self.assertIn("## Package Inventory & Updates", txt)
+            self.assertIn("ruff", txt)
+            self.assertIn("0.8.2", txt)
+
+    def test_baseline_diff_gates_package_inventory_and_findings_cleanly(self):
+        base_no_pkg = {
+            "meta": {"scan_time": "2026-12-19 10:00:00", "version": "2.3.0"},
+            "findings": [],
+            "snapshot": {"baseline": {k: "ok" for k in scan.DIFF_BASELINE_KEYS}},
+        }
+        cur_with_pkg = {
+            "meta": {"scan_time": "2026-12-20 10:00:00", "version": "2.4.0", "packages": True},
+            "findings": [
+                scan.finding("high", "packages", "pkg_vuln_high", "Vulnerable PyPI package `x` 1.0"),
+                scan.finding("high", "persistence", "hidden_plist", "Hidden LaunchAgent", path="/tmp/a.plist"),
+            ],
+            "snapshot": {
+                "baseline": {k: "ok" for k in scan.DIFF_BASELINE_KEYS},
+                "packages": ["PyPI:x==1.0"],
+            },
+        }
+        # Diffing non-packages baseline against --packages scan ignores package findings & package inventory!
+        diff_mixed = scan.compute_baseline_diff(base_no_pkg, cur_with_pkg)
+        self.assertNotIn("packages", diff_mixed["inventory_changes"])
+        self.assertEqual([f["check"] for f in diff_mixed["new_findings"]], ["persistence"])
+
+        # Diffing two --packages scans detects both package inventory deltas and package CVE findings!
+        prev_with_pkg = {
+            "meta": {"scan_time": "2026-12-19 10:00:00", "version": "2.4.0", "packages": True},
+            "findings": [],
+            "snapshot": {
+                "baseline": {k: "ok" for k in scan.DIFF_BASELINE_KEYS},
+                "packages": ["PyPI:old==0.9"],
+            },
+        }
+        diff_both = scan.compute_baseline_diff(prev_with_pkg, cur_with_pkg)
+        self.assertEqual(diff_both["inventory_changes"]["packages"], {
+            "added": ["PyPI:x==1.0"],
+            "removed": ["PyPI:old==0.9"],
+        })
+        self.assertIn("packages", [f["check"] for f in diff_both["new_findings"]])
+
+
 if __name__ == "__main__":
     unittest.main()

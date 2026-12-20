@@ -76,7 +76,7 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 
 
 def _resolve_target_user() -> tuple:
@@ -457,6 +457,48 @@ def run_cmd(cmd: list, timeout: int = 15) -> tuple:
     try:
         res = subprocess.run(
             cmd, capture_output=True, text=True, errors="replace",
+            timeout=timeout, stdin=subprocess.DEVNULL, env=env,
+        )
+        return res.returncode, res.stdout, res.stderr
+    except FileNotFoundError:
+        return 127, "", "not found"
+    except subprocess.TimeoutExpired:
+        return -2, "", "timeout"
+    except Exception as exc:  # pragma: no cover
+        return -1, "", str(exc)
+
+
+def run_user_cmd(cmd: list, timeout: int = 15) -> tuple:
+    """Run a read-only user-scoped package CLI with credential-bearing config files disabled.
+    Under `sudo` (euid == 0, TARGET_UID != 0), refuses to run user-writable binaries as root and
+    drops privileges to TARGET_UID via `sudo -n -u` when executing system/root-owned package binaries.
+    """
+    if not cmd:
+        return 127, "", "empty command"
+    exe = os.path.realpath(cmd[0])
+    actual_cmd = list(cmd)
+    if UID == 0 and TARGET_UID != 0:
+        try:
+            st = os.stat(exe)
+            if st.st_uid != 0 or (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+                return -3, "", "skipped user-writable binary while running as root"
+        except OSError:
+            return 127, "", "not found"
+        actual_cmd = ["/usr/bin/sudo", "-n", "-u", TARGET_USER, "--"] + actual_cmd
+
+    env = {
+        k: v for k, v in os.environ.items()
+        if not k.startswith(("NPM_CONFIG_", "PIP_INDEX_", "PIP_EXTRA_INDEX_", "UV_INDEX_"))
+    }
+    env["LC_MESSAGES"] = "C"
+    env["HOME"] = HOME_S
+    env["PIP_CONFIG_FILE"] = "/dev/null"
+    env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    env["NPM_CONFIG_USERCONFIG"] = "/dev/null"
+    env["NPM_CONFIG_GLOBALCONFIG"] = "/dev/null"
+    try:
+        res = subprocess.run(
+            actual_cmd, capture_output=True, text=True, errors="replace",
             timeout=timeout, stdin=subprocess.DEVNULL, env=env,
         )
         return res.returncode, res.stdout, res.stderr
@@ -3313,6 +3355,7 @@ DIFF_INVENTORY_LABELS = (
     ("managed_preferences", "Managed preference domains"),
     ("agent_entries", "AI agent hooks & MCP servers"),
     ("dev_tools", "Developer tools"),
+    ("packages", "Installed packages"),
 )
 
 
@@ -3342,7 +3385,7 @@ def extract_snapshot(report: dict) -> dict:
         f"{r.get('tool')}: {r.get('realpath')} [{r.get('status')}]"
         for r in (tc.get("dev_tools") or []) if isinstance(r, dict)
     ]
-    return {
+    snap = {
         "baseline": {k: binfo.get(k) for k in DIFF_BASELINE_KEYS},
         "launchd_services": sorted(set(services)),
         "privileged_helpers": sorted(set(helpers)),
@@ -3352,6 +3395,14 @@ def extract_snapshot(report: dict) -> dict:
         "agent_entries": sorted(set(agents)),
         "dev_tools": sorted(set(dev_tools)),
     }
+    pkgs = report.get("packages")
+    if isinstance(pkgs, dict):
+        inv = [
+            f"{p.get('ecosystem')}:{p.get('name')}=={p.get('raw_version') or p.get('version')}"
+            for p in (pkgs.get("inventory") or []) if isinstance(p, dict) and p.get("name")
+        ]
+        snap["packages"] = sorted(set(inv))
+    return snap
 
 
 def _finding_sig(f: dict) -> tuple:
@@ -3361,15 +3412,26 @@ def _finding_sig(f: dict) -> tuple:
 def compute_baseline_diff(prev_report: dict, cur_report: dict) -> dict:
     """Compare two scan reports and return posture changes, finding deltas, and inventory additions/removals."""
     prev_meta = prev_report.get("meta") or {}
+    cur_meta = cur_report.get("meta") or {}
     ps, cs = extract_snapshot(prev_report), extract_snapshot(cur_report)
+    both_have_packages = (
+        ("packages" in ps or bool(prev_meta.get("packages")))
+        and ("packages" in cs or bool(cur_meta.get("packages")))
+    )
     baseline_changes = {}
     for k in DIFF_BASELINE_KEYS:
         pv, cv = (ps.get("baseline") or {}).get(k), (cs.get("baseline") or {}).get(k)
         if pv != cv:
             baseline_changes[k] = {"before": pv, "after": cv}
 
-    prev_f = {_finding_sig(f): f for f in (prev_report.get("findings") or []) if isinstance(f, dict)}
-    cur_f = {_finding_sig(f): f for f in (cur_report.get("findings") or []) if isinstance(f, dict)}
+    prev_f = {
+        _finding_sig(f): f for f in (prev_report.get("findings") or [])
+        if isinstance(f, dict) and (both_have_packages or f.get("check") != "packages")
+    }
+    cur_f = {
+        _finding_sig(f): f for f in (cur_report.get("findings") or [])
+        if isinstance(f, dict) and (both_have_packages or f.get("check") != "packages")
+    }
     new_findings = [
         {"severity": f.get("severity"), "check": f.get("check"), "code": f.get("code"),
          "title": f.get("title"), "path": f.get("path")}
@@ -3385,6 +3447,8 @@ def compute_baseline_diff(prev_report: dict, cur_report: dict) -> dict:
 
     inventory_changes: dict = {}
     for key, _label in DIFF_INVENTORY_LABELS:
+        if key == "packages" and not ("packages" in ps and "packages" in cs):
+            continue
         pset = set(ps.get(key) or [])
         cset = set(cs.get(key) or [])
         added = sorted(cset - pset)
@@ -3425,7 +3489,8 @@ def render_text(report: dict, verbose: bool = False) -> str:
     L.append(f"# macOS Read-Only Security Scan v{VERSION} ({meta['scan_time']}, {meta['duration_s']}s)")
     L.append(f"Host: {meta['hostname']} | User: {meta['user']} | macOS {b['macos']} ({b['arch']}) | "
              f"Mode: {'strict-privacy' if meta['strict_privacy'] else 'standard'}"
-             + (" + deep" if meta.get("deep") else ""))
+             + (" + deep" if meta.get("deep") else "")
+             + (f" + packages({meta.get('packages_mode')})" if meta.get("packages") else ""))
     L.append("")
     L.append("## Summary")
     L.append(f"- Findings: HIGH {cnt[HIGH]} | MEDIUM {cnt[MEDIUM]} | LOW {cnt[LOW]}")
@@ -3521,6 +3586,54 @@ def render_text(report: dict, verbose: bool = False) -> str:
         for q in tl["quarantine_events"]:
             L.append(f"  - {q['time']} | {q['agent']} | origin={q['origin']} | data={q['data']}")
 
+    if report.get("packages"):
+        pk = report["packages"]
+        pst = pk["stats"]
+        L.append("")
+        L.append(f"## Package Inventory & Updates (mode={pk['mode']})")
+        L.append(f"- Totals: {pst['total_installed']} installed | {pst['total_vulns']} known vulnerabilities | "
+                 f"{pst['total_outdated']} updates available | {pst['total_disabled']} disabled | "
+                 f"{pst['total_deprecated']} deprecated | {pst.get('macos_updates_pending', 0)} macOS updates")
+        eco_parts = []
+        for eco_name, est in (pst.get("by_ecosystem") or {}).items():
+            seg = f"{eco_name}: {est['installed']}"
+            extras = []
+            if est.get("vulns"):
+                extras.append(f"{est['vulns']} vulns")
+            if est.get("outdated"):
+                extras.append(f"{est['outdated']} outdated")
+            if est.get("disabled"):
+                extras.append(f"{est['disabled']} disabled")
+            if est.get("deprecated"):
+                extras.append(f"{est['deprecated']} deprecated")
+            if est.get("truncated"):
+                extras.append(f"{est['truncated']} truncated")
+            if extras:
+                seg += f" ({', '.join(extras)})"
+            eco_parts.append(seg)
+        if eco_parts:
+            L.append("- Ecosystems: " + " | ".join(eco_parts))
+        for mupd in (pk.get("macos_updates") or []):
+            tag = "recommended" if mupd.get("recommended") else "optional"
+            L.append(f"- Pending macOS update [{tag}]: {mupd.get('title')} ({mupd.get('version')})")
+        upds = pk.get("updates") or []
+        if upds:
+            shown_u = upds if verbose else upds[:25]
+            L.append(f"- Available package updates ({len(upds)}):")
+            for u in shown_u:
+                L.append(f"  - [{u['ecosystem']}] `{u['name']}` {u['version']} -> {u['latest_version']} ({u['source']})")
+            if len(upds) > len(shown_u):
+                L.append(f"  - ... {len(upds) - len(shown_u)} more updates available (use --verbose)")
+        for note in (pk.get("coverage_notes") or []):
+            L.append(f"- Note: {note}")
+        for perr in (pk.get("errors") or [])[:15]:
+            L.append(f"- Warning [{perr.get('source')}]: {perr.get('error')}")
+        if verbose and pk.get("inventory"):
+            L.append(f"- Full package inventory ({len(pk['inventory'])}):")
+            for item in pk["inventory"]:
+                L.append(f"  - [{item['ecosystem']}] `{item['name']}` {item['raw_version']} "
+                         f"({', '.join(item.get('sources') or [item['source']])})")
+
     if report.get("diff"):
         d = report["diff"]
         L.append("")
@@ -3604,10 +3717,46 @@ def _run_check(fn: Any, *a: Any) -> dict:
         return {"findings": [], "error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
+def _invoke_packages_audit(online: bool) -> dict:
+    """Lazily import scripts/packages.py only when `--packages` is passed so scan.py stays offline by default."""
+    import importlib.util as _ilu
+
+    pkg_mod = sys.modules.get("_macos_scan_packages")
+    if pkg_mod is None:
+        pkg_path = Path(__file__).resolve().parent / "packages.py"
+        spec = _ilu.spec_from_file_location("_macos_scan_packages", pkg_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Unable to load {pkg_path}")
+        pkg_mod = _ilu.module_from_spec(spec)
+        sys.modules["_macos_scan_packages"] = pkg_mod
+        spec.loader.exec_module(pkg_mod)
+
+    ctx = pkg_mod.ScanContext(
+        home=HOME,
+        target_uid=TARGET_UID,
+        target_user=TARGET_USER,
+        euid=UID,
+        version=VERSION,
+        run_cmd=run_cmd,
+        run_user_cmd=run_user_cmd,
+        safe_read_text=safe_read_text,
+        safe_load_json=safe_load_json,
+        safe_load_plist=safe_load_plist,
+        redact=redact,
+        finding=finding,
+        has_clt_or_xcode=has_clt_or_xcode,
+    )
+    return pkg_mod.audit_packages(ctx, online=online, strict_privacy=STRICT_PRIVACY)
+
+
 def build_report(args: argparse.Namespace) -> dict:
     t0 = time.time()
     since_epoch = t0 - args.since_days * 86400
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+    want_packages = bool(getattr(args, "packages", False))
+    pkg_online = not bool(getattr(args, "offline", False))
+    pkg_res: Any = None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6 if want_packages else 5) as ex:
         futs = {
             "baseline": ex.submit(_run_check, check_baseline),
             "persistence": ex.submit(_run_check, check_persistence, since_epoch),
@@ -3615,7 +3764,25 @@ def build_report(args: argparse.Namespace) -> dict:
             "processes": ex.submit(_run_check, check_processes, bool(getattr(args, "deep", False))),
             "toolchain": ex.submit(_run_check, check_toolchain),
         }
+        pkg_fut = ex.submit(_invoke_packages_audit, pkg_online) if want_packages else None
         res = {k: f.result() for k, f in futs.items()}
+        if pkg_fut is not None:
+            try:
+                pkg_res = pkg_fut.result()
+            except Exception as exc:
+                pkg_res = {
+                    "findings": [],
+                    "report": {
+                        "mode": "error",
+                        "stats": {"total_installed": 0, "total_vulns": 0, "total_outdated": 0,
+                                  "total_deprecated": 0, "total_disabled": 0, "macos_updates_pending": 0,
+                                  "osv_detail_truncated": 0, "by_ecosystem": {}},
+                        "coverage_notes": [], "macos_updates": [], "updates": [],
+                        "errors": [{"source": "packages", "error": redact(f"{type(exc).__name__}: {exc}")[:240]}],
+                        "inventory": [],
+                    },
+                    "skipped_tier2": None,
+                }
 
     defaults = {
         "baseline": {"info": {"macos": "?", "arch": "?", "sip": "?", "gatekeeper": "?", "filevault": "?", "firewall": "?",
@@ -3640,6 +3807,10 @@ def build_report(args: argparse.Namespace) -> dict:
     findings: list = []
     for k in ("baseline", "persistence", "implants", "processes", "toolchain"):
         findings.extend(res[k].pop("findings", []))
+    if isinstance(pkg_res, dict):
+        if pkg_res.get("skipped_tier2"):
+            _record_skipped_tier2(str(pkg_res["skipped_tier2"]))
+        findings.extend(pkg_res.get("findings") or [])
     findings.sort(key=lambda f: (SEV_ORDER[f["severity"]], f["check"], -(f.get("time_epoch") or 0)))
 
     timed = res["toolchain"].pop("_timed_history", [])
@@ -3659,14 +3830,19 @@ def build_report(args: argparse.Namespace) -> dict:
 
     recent_inst, recent_err = query_quarantine(since_epoch, time.time() + 60, installers_only=True, limit=15)
 
+    meta_dict: dict = {
+        "version": VERSION, "scan_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "duration_s": round(time.time() - t0, 1), "hostname": platform.node() or "unknown",
+        "user": TARGET_USER, "strict_privacy": STRICT_PRIVACY, "deep": bool(getattr(args, "deep", False)),
+        "since_days": args.since_days, "skipped_tier2": sorted(_SKIPPED_TIER2),
+        "blocked_sensitive_reads": len(_BLOCKED_READS),
+    }
+    if isinstance(pkg_res, dict) and isinstance(pkg_res.get("report"), dict):
+        meta_dict["packages"] = True
+        meta_dict["packages_mode"] = pkg_res["report"].get("mode", "unknown")
+
     report_dict: dict = {
-        "meta": {
-            "version": VERSION, "scan_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "duration_s": round(time.time() - t0, 1), "hostname": platform.node() or "unknown",
-            "user": TARGET_USER, "strict_privacy": STRICT_PRIVACY, "deep": bool(getattr(args, "deep", False)),
-            "since_days": args.since_days, "skipped_tier2": sorted(_SKIPPED_TIER2),
-            "blocked_sensitive_reads": len(_BLOCKED_READS),
-        },
+        "meta": meta_dict,
         "summary": {s: sum(1 for f in findings if f["severity"] == s) for s in (HIGH, MEDIUM, LOW)},
         "findings": findings,
         "baseline": res["baseline"],
@@ -3678,6 +3854,8 @@ def build_report(args: argparse.Namespace) -> dict:
         "recent_installers": recent_inst,
         "recent_installers_error": recent_err,
     }
+    if isinstance(pkg_res, dict) and isinstance(pkg_res.get("report"), dict):
+        report_dict["packages"] = pkg_res["report"]
     report_dict["snapshot"] = extract_snapshot(report_dict)
     diff_path = getattr(args, "diff_path", None)
     if diff_path:
@@ -3705,6 +3883,10 @@ def main(argv: Any = None) -> int:
                         help="Read-only diff against a previous `--format json` scan report to highlight new/changed items.")
     parser.add_argument("--deep", action="store_true",
                         help="Run full strict codesign verification on running /Applications processes (slower, detects tampered app bundles).")
+    parser.add_argument("--packages", action="store_true",
+                        help="Opt-in local package inventory, vulnerability (OSV.dev / lifecycle), and update audit across Homebrew, macOS/mas, Python, Node, Rust/Go, MacPorts, Conda, and RubyGems.")
+    parser.add_argument("--offline", action="store_true",
+                        help="With --packages, skip all outbound HTTPS vulnerability/update queries and output local inventory only (implicit under --strict-privacy).")
     parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format (default text).")
     parser.add_argument("--verbose", action="store_true", help="Include full inventories and all LOW findings.")
     args = parser.parse_args(argv)
@@ -3722,6 +3904,8 @@ def main(argv: Any = None) -> int:
             report["implants"].pop("home_dot_entries", None)
             report["toolchain"].pop("dev_tools", None)
             report["toolchain"].pop("agent_entries", None)
+            if isinstance(report.get("packages"), dict):
+                report["packages"].pop("inventory", None)
         out = json.dumps(report, indent=2, ensure_ascii=False, default=str)
     else:
         out = render_text(report, verbose=args.verbose)
