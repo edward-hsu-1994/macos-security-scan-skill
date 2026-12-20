@@ -735,7 +735,11 @@ SHELL_INTERPRETERS = {
     "/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/bin/ksh", "/usr/bin/osascript",
     "/usr/bin/python", "/usr/bin/python3", "/usr/bin/perl", "/usr/bin/ruby", "/usr/bin/env",
 }
-INTERPRETER_NAMES = {"sh", "bash", "zsh", "dash", "ksh", "osascript", "python", "python3", "perl", "ruby", "node", "env"}
+INTERPRETER_NAMES = {
+    "sh", "bash", "zsh", "dash", "ksh", "osascript", "python", "python3",
+    "perl", "ruby", "node", "env", "awk", "bun", "deno", "uv", "npx", "swift",
+}
+LAUNCHER_NAMES = {"open", "nohup", "arch", "caffeinate", "nice", "sudo"}
 
 
 # ===========================================================================
@@ -903,6 +907,101 @@ def _exec_target_from_script(text: str, script_path: str) -> Any:
     return cand if os.path.exists(cand) else None
 
 
+def _expand_user_path(arg: str) -> str:
+    p = arg.replace("${HOME}", HOME_S).replace("$HOME", HOME_S)
+    if p == "~" or p.startswith("~/"):
+        p = os.path.join(HOME_S, p[2:]) if p.startswith("~/") else HOME_S
+    return p
+
+
+def _resolve_app_executable(app_path: str) -> str:
+    """Given a .app bundle directory, return its main Mach-O/script executable path if resolvable."""
+    info_pl = os.path.join(app_path, "Contents", "Info.plist")
+    try:
+        info = safe_load_plist(info_pl)
+    except ValueError:
+        info = None
+    if isinstance(info, dict) and info.get("CFBundleExecutable"):
+        cand = os.path.join(app_path, "Contents", "MacOS", str(info["CFBundleExecutable"]))
+        if os.path.exists(cand):
+            return cand
+    macos_dir = os.path.join(app_path, "Contents", "MacOS")
+    if os.path.isdir(macos_dir):
+        try:
+            exes = sorted(x for x in os.listdir(macos_dir) if not x.startswith("."))
+            if exes:
+                return os.path.join(macos_dir, exes[0])
+        except OSError:
+            pass
+    return app_path
+
+
+def _extract_launched_target(target: str, rest: list) -> tuple:
+    """Resolve the underlying binary/script/.app launched via an interpreter or wrapper (open/nohup/arch/...).
+    Returns (resolved_path_or_None, was_interpreter_script)."""
+    base = os.path.basename(target)
+    if base == "open":
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a in ("-a", "-b") and i + 1 < len(rest):
+                val = _expand_user_path(rest[i + 1])
+                if a == "-a":
+                    if os.path.exists(val):
+                        return (_resolve_app_executable(val) if val.endswith(".app") and os.path.isdir(val) else val), False
+                    app_name = val if val.endswith(".app") else f"{val}.app"
+                    for root in ("/Applications", "/System/Applications", os.path.join(HOME_S, "Applications")):
+                        cand = os.path.join(root, app_name)
+                        if os.path.isdir(cand):
+                            return _resolve_app_executable(cand), False
+                i += 2
+                continue
+            if a.startswith("-"):
+                i += 1
+                continue
+            cand = _expand_user_path(a)
+            if os.path.isabs(cand) and os.path.exists(cand):
+                return (_resolve_app_executable(cand) if cand.endswith(".app") and os.path.isdir(cand) else cand), False
+            i += 1
+        return None, False
+
+    if base in LAUNCHER_NAMES or base == "env":
+        opts_with_arg = {"-n", "-u", "-t", "-w", "-g", "-C", "-S"}
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--":
+                i += 1
+                break
+            if a in opts_with_arg:
+                i += 2
+                continue
+            if a.startswith("-") or ("=" in a and not a.startswith("/")):
+                i += 1
+                continue
+            break
+        if i < len(rest):
+            nxt = _expand_user_path(rest[i])
+            nxt_base = os.path.basename(nxt)
+            if nxt_base in LAUNCHER_NAMES or nxt_base in INTERPRETER_NAMES or nxt in SHELL_INTERPRETERS:
+                sub, is_sc = _extract_launched_target(nxt, rest[i + 1:])
+                return (sub or nxt), is_sc
+            if os.path.isabs(nxt):
+                if nxt.endswith(".app") and os.path.isdir(nxt):
+                    return _resolve_app_executable(nxt), False
+                return nxt, False
+        return None, False
+
+    # Regular interpreter (sh, bash, python3, osascript, ...)
+    for a in rest:
+        if a.startswith("-"):
+            continue
+        cand = _expand_user_path(a)
+        if os.path.isabs(cand) and os.path.isfile(cand):
+            return cand, True
+    return None, False
+
+
 APPLE_LOOKALIKE_WORDS = ("apple", "finder", "systemhelper", "softwareupdate", "icloud", "xprotect", "keychain")
 
 
@@ -972,18 +1071,24 @@ def analyze_launchd_plist(path: str, domain: str, since_epoch: float = 0.0, chec
     apple_like = claims_apple or any(w in lower_label or w in fname for w in APPLE_LOOKALIKE_WORDS)
 
     eff_target = target
-    is_interp = bool(target) and (target in SHELL_INTERPRETERS or os.path.basename(target) in INTERPRETER_NAMES)
-    if is_interp:
+    target_base = os.path.basename(target) if target else ""
+    is_interp = bool(target) and (target in SHELL_INTERPRETERS or target_base in INTERPRETER_NAMES)
+    is_launcher = bool(target) and (target_base in LAUNCHER_NAMES)
+    launched_as_script = False
+    if is_interp or is_launcher:
         rest = args[1:]
         suspicious_args = bool(SUSPICIOUS_CMD_RE.search(" ".join(rest)))
         if suspicious_args:
             add(HIGH, "launchd_shell_suspicious_args",
-                "Service runs an interpreter with download/decode/hidden-file/temp-path arguments", args=args_text)
-        script_arg = next((a for a in rest if a.startswith("/") and os.path.isfile(a)), None)
-        if script_arg:
-            eff_target = script_arg
+                "Service runs an interpreter/launcher with download/decode/hidden-file/temp-path arguments", args=args_text)
+        resolved, launched_as_script = _extract_launched_target(target, rest)
+        if resolved:
+            eff_target = resolved
         elif not suspicious_args:
-            add(MEDIUM, "launchd_inline_interpreter", "Service runs an inline interpreter command", args=args_text)
+            if is_interp:
+                add(MEDIUM, "launchd_inline_interpreter", "Service runs an inline interpreter command", args=args_text)
+            else:
+                add(MEDIUM, "launchd_launcher_wrapper", "Service uses a launcher wrapper with an unresolved target", args=args_text)
 
     if not eff_target:
         add(LOW, "launchd_no_program", "Service has no Program/ProgramArguments")
@@ -999,7 +1104,7 @@ def analyze_launchd_plist(path: str, domain: str, since_epoch: float = 0.0, chec
         return entry, findings
     entry["exists"] = True
 
-    if is_interp and eff_target == target:
+    if (is_interp or is_launcher) and eff_target == target:
         cs = inspect_codesign(os.path.realpath(eff_target))
         entry["signature"] = sig_summary(cs)
         if claims_apple and sig_class(cs) != "apple":
@@ -1008,6 +1113,11 @@ def analyze_launchd_plist(path: str, domain: str, since_epoch: float = 0.0, chec
 
     rp = os.path.realpath(eff_target)
     kind = sniff_kind(rp)
+    if kind == "other" and launched_as_script:
+        # Scripts executed via `sh /path/foo.sh`, `python3 foo.py`, or `osascript foo.applescript` need no `#!` shebang.
+        head = safe_read_head(rp, 512)
+        if head is not None and b"\x00" not in head:
+            kind = "script"
     cs = inspect_codesign(rp) if kind in ("macho", "script") else {}
     cls = sig_class(cs)
     trusted = cls in TRUSTED_SIG
@@ -1236,6 +1346,7 @@ def check_persistence(since_epoch: float) -> dict:
     # App-bundled services (SMAppService / BundleProgram) - registered via Background Task Management
     bundled: list = []
     login_items: list = []
+    bundled_sig_jobs: list = []
     app_roots = [Path("/Applications"), Path("/Applications/Setapp"), HOME / "Applications"]
     for root in app_roots:
         if not root.is_dir():
@@ -1276,13 +1387,40 @@ def check_persistence(since_epoch: float) -> dict:
                         continue
                     base = os.path.basename(tgt)
                     rtgt = os.path.realpath(tgt)
-                    if tgt in SHELL_INTERPRETERS or base in INTERPRETER_NAMES:
+                    if tgt in SHELL_INTERPRETERS or base in INTERPRETER_NAMES or base in LAUNCHER_NAMES:
                         findings.append(finding(MEDIUM, "persistence", "bundled_service_interpreter",
-                                                "App-bundled service runs an interpreter", path=str(pl),
+                                                "App-bundled service runs an interpreter or launcher wrapper", path=str(pl),
                                                 args=redact(shlex.join(args))[:300]))
                     elif not rtgt.startswith(str(app) + "/") and not rtgt.startswith(SYSTEM_PREFIXES):
                         findings.append(finding(MEDIUM, "persistence", "bundled_service_outside_app",
                                                 "App-bundled service points outside its app bundle", path=str(pl), target=tgt))
+                    elif os.path.isfile(rtgt):
+                        bundled_sig_jobs.append((str(pl), rtgt, sub, rec))
+
+    def eval_bundled_sig(job: tuple) -> Any:
+        pl_path, rtgt, sub, rec = job
+        kind = sniff_kind(rtgt)
+        if kind != "macho":
+            return None
+        cs = inspect_codesign(rtgt)
+        cls = sig_class(cs)
+        rec["signature"] = sig_summary(cs)
+        if cls in TRUSTED_SIG:
+            return None
+        if cls == "invalid" and any(a.startswith("Developer ID Application:") for a in cs.get("authorities") or []) \
+                and re.search(r"resource|subcomponent|sealed", cs.get("error") or "", re.I):
+            return finding(LOW, "persistence", "bundled_service_resource_seal_broken",
+                           "App-bundled service fails sealed-resource verification (likely self-updating vendor app)",
+                           path=pl_path, target=rtgt, signer=signer_label(cs), error=cs.get("error"))
+        sev = HIGH if (sub == "LaunchDaemons" and cls in ("unsigned", "adhoc")) else MEDIUM
+        return finding(sev, "persistence", "bundled_service_untrusted_signature",
+                       f"App-bundled {sub[:-1]} binary has {cls} signature",
+                       path=pl_path, target=rtgt, signer=signer_label(cs), error=cs.get("error"),
+                       sha256=safe_sha256(rtgt) if sev == HIGH else None)
+
+    for bf in pmap(eval_bundled_sig, bundled_sig_jobs):
+        if bf:
+            findings.append(bf)
 
     # PrivilegedHelperTools
     helpers: list = []
