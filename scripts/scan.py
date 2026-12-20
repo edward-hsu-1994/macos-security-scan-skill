@@ -41,7 +41,7 @@ PRIVACY & SAFETY GUARANTEES (enforced in code; covered by tests/test_scan.py)
     defaults read <domain>, sfltool, raw launchctl print output).
   * Never prompts: stdin is /dev/null for every subprocess.
 
-Python 3.9+ standard library only.
+Python 3.8+ standard library only.
 """
 
 from __future__ import annotations
@@ -1660,6 +1660,16 @@ def check_persistence(since_epoch: float) -> dict:
             continue
         for ef in efiles[:30]:
             ep = os.path.join(ed, ef)
+            if os.path.isdir(ep) and ed.endswith("/Mozilla/Extensions"):
+                try:
+                    sub_exts = sorted(x for x in os.listdir(ep) if not x.startswith("."))
+                except OSError:
+                    sub_exts = []
+                for sf in sub_exts[:30]:
+                    findings.append(finding(MEDIUM, "persistence", "browser_external_extension",
+                                            "System-wide browser External Extension force-installed outside browser store",
+                                            path=os.path.join(ep, sf)))
+                continue
             detail: dict = {}
             if ef.endswith(".json") and os.path.isfile(ep):
                 jdata = safe_load_json(ep, "system browser external extensions", 65536)
@@ -2182,7 +2192,7 @@ KNOWN_INSTALLER_HOSTS = (
     "ollama.com", "install.python-poetry.org", "get.pnpm.io", "fnm.vercel.app", "mise.run", "mise.jdx.dev",
     "starship.rs", "nixos.org", "install.determinate.systems", "opencode.ai", "cli.github.com",
     "sdk.cloud.google.com", "awscli.amazonaws.com", "cursor.com", "pyenv.run", "get.volta.sh",
-    "tailscale.com", "code-server.dev", "foundry.paradigm.xyz", "sh.rustup.rs", "x.ai", "gemini.google.com",
+    "tailscale.com", "code-server.dev", "foundry.paradigm.xyz", "x.ai", "gemini.google.com",
 )
 KNOWN_INSTALLER_URL_PREFIXES = (
     "raw.githubusercontent.com/Homebrew/", "raw.githubusercontent.com/nvm-sh/", "raw.githubusercontent.com/ohmyzsh/",
