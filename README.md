@@ -15,7 +15,7 @@
 
 ---
 
-A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v2.3`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers) and developer / AI-agent supply-chain tampering.
+A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v2.4`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers), developer / AI-agent supply-chain tampering, and opt-in local package CVE / update hygiene (`--packages`).
 
 ## Why a Script + Skill?
 
@@ -27,7 +27,7 @@ Most steps in a macOS security triage are deterministic. Running them in a paral
 
 ## Zero-Secret-Leak Privacy Architecture
 
-All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-audited test (`TestSourceAudit`) to go exclusively through five guarded readers:
+All file reads in [`scripts/scan.py`](./scripts/scan.py) and [`scripts/packages.py`](./scripts/packages.py) are enforced by AST-audited tests (`TestSourceAudit`) to go exclusively through five guarded readers (and `scan.py` is AST-verified to contain zero network client imports):
 
 1. **Tier 1 — Credential Stores (Never Opened, Symlink- & APFS-Case-Aware)**
    `is_sensitive_path()` resolves symlinks first, normalizes case for case-insensitive APFS, and blocks `open()` on SSH, AWS, GPG, kube, Docker, Azure, gcloud, GitHub CLI, 1Password/op, cloud CLIs (`doctl`, `fly`, `wrangler`, `vercel`, `netlify`, `supabase`, `stripe`, `ngrok`, `rclone`), keychains, cookies, Safari/Chrome/Brave/Edge/Arc/Firefox profiles, password managers, crypto wallets, `.env*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.boto`, `.s3cfg`, `auth.json`, `*credentials*`, `*secret*`, `.pass`, `.username`, `*.pem`, `*.key`, `*.p12`, `*.kdbx`, and `/etc/kcpassword`. Only `lstat` metadata is inspected.
@@ -36,7 +36,9 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-
 3. **`--strict-privacy` Mode**
    Skips all Tier-2 text reads, process arguments, and `QuarantineEventsV2` download history entirely, running purely on filesystem metadata, code signatures, and binary magic bytes.
 4. **No Secret-Dumping Subprocesses or Prompts**
-   Never runs `env`, `printenv`, `security find-*`, `sfltool`, or broad `defaults read`, and binds `stdin=/dev/null` on every subprocess.
+   Never runs `env`, `printenv`, `security find-*`, `sfltool`, or broad `defaults read`, forces `/dev/null` user configs on any fallback package CLI so `~/.npmrc` / `~/.pypirc` are never touched, and binds `stdin=/dev/null` on every subprocess.
+5. **Opt-In Allowlisted HTTPS Boundary (`--packages`)**
+   Default scans make **zero network connections**. Only when `--packages` is explicitly passed (without `--offline` or `--strict-privacy`) does `scripts/packages.py` query an AST-enforced allowlist of HTTPS endpoints (`api.osv.dev`, `formulae.brew.sh`, `pypi.org`, `registry.npmjs.org`, `crates.io`, `rubygems.org`, `proxy.golang.org`) sending strictly `(ecosystem, package_name, version)` — never paths, usernames, hostnames, or configs. Combining `--strict-privacy --packages` automatically forces offline local-inventory-only mode.
 
 ## Universal Cross-macOS Portability
 
@@ -56,6 +58,7 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-
 | **3. Running Processes** | Processes running from temp dirs, `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden paths without trusted signatures (including executables deleted from disk while running), untrusted processes listening on TCP ports (`lsof`), optional `--deep` strict `codesign` for running `/Applications`; live `osascript` password dialogs or Apple Notes/shell exfil, `dscl -authonly`, `curl` archive/stdin uploads, reverse shells, keychain dumps |
 | **4. Toolchain & AI Agents** | Timestamped `zsh` / `bash` / `fish` history (ClickFix `pbpaste \| sh`, `base64 -d \| sh`, reverse shells, quarantine bypasses, `curl \| sh`), `$PATH` & `/etc/paths.d/*` hygiene & shadowing of protected commands (including inactive interactive-shell bin dirs), dev tool `codesign` + notarization + Homebrew `INSTALL_RECEIPT.json` verification + unmanaged script wrappers, Python `site-packages/*.pth` startup execution, Git global hooks / `fsmonitor` / credential helpers, and Claude / Codex / Cursor / Gemini / Antigravity / Zed / Continue / VS Code hooks & MCP configs (incl. interpreter-run scripts, Mach-O binaries, plaintext `http://` MCP URLs, unpinned `npx`/`uvx`) |
 | **5. Timeline** | Recent (14-day) persistence & installer `QuarantineEventsV2` summary, plus automatic `±30m` filesystem + shell history + `QuarantineEventsV2` timeline on `HIGH` findings (or manual `--around` / `--file`) |
+| **6. Package Audit (`--packages`, opt-in)** | Read-only inventory across Homebrew (Cellar & Caskroom, dual-arch), macOS `softwareupdate` & `/Applications` / `mas`, Python (`pip`, `pipx`, `uv tool`), Node (`npm`, `pnpm`, `bun`), Rust (`cargo`), Go (`go version -m` + `stdlib`), MacPorts, Conda, and RubyGems; OSV.dev batch CVE checks (with pure-stdlib CVSS v3 scoring), Homebrew `deprecated`/`disabled` lifecycle checks (noting OSV.dev does not fully index Homebrew CVEs), and available version updates |
 
 ## Report Delivery & Optional Host UI
 
@@ -78,9 +81,11 @@ macos-security-scan-skill/
 ├── SKILL.md                  # AI Skill instructions, report template, host UI rules & zero-secret rules
 ├── report-example.html       # Anonymized inline HTML report layout example
 ├── scripts/
-│   └── scan.py               # Read-only macOS triage script (Python 3.8+ stdlib only)
+│   ├── scan.py               # Read-only offline macOS triage script (Python 3.8+ stdlib only)
+│   └── packages.py           # Lazy-loaded --packages inventory, OSV.dev CVE & update auditor
 ├── tests/
-│   └── test_scan.py          # 61 unit tests & AST file-access privacy audit
+│   ├── test_scan.py          # Unit tests & AST file-access / offline-boundary privacy audits
+│   └── test_packages.py      # Offline mocked unit tests for collectors, CVSS v3, OSV & updates
 ├── LICENSE                   # MIT License
 ├── README.md                 # English documentation
 └── README.zh-TW.md           # Traditional Chinese documentation
@@ -106,6 +111,12 @@ python3 scripts/scan.py --diff baseline.json
 
 # Deep mode: full strict codesign verification on running /Applications processes
 python3 scripts/scan.py --deep
+
+# Include local package inventory, CVE (OSV.dev / lifecycle), and available update audit
+python3 scripts/scan.py --packages
+
+# Local-only package inventory with zero outbound network queries
+python3 scripts/scan.py --packages --offline
 
 # Widen the recent persistence/download window (default: 14 days)
 python3 scripts/scan.py --since-days 30

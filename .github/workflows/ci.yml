@@ -31,14 +31,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Syntax check
-        run: python3 -m py_compile scripts/scan.py tests/test_scan.py
+        run: python3 -m py_compile scripts/scan.py scripts/packages.py tests/test_scan.py tests/test_packages.py
 
       - name: Run unit tests & AST privacy audit
         run: python3 -m unittest discover -s tests -v
 
-      - name: Smoke test strict-privacy scan and --diff
+      - name: Smoke test strict-privacy scan, --packages offline, and --diff
         run: |
           python3 scripts/scan.py --strict-privacy --no-auto-timeline --format json > /tmp/ci-baseline.json
           python3 -c 'import json; d = json.load(open("/tmp/ci-baseline.json")); assert d["meta"]["strict_privacy"] is True; assert "snapshot" in d'
+          python3 scripts/scan.py --strict-privacy --packages --no-auto-timeline --format json > /tmp/ci-pkg.json
+          python3 -c 'import json; d = json.load(open("/tmp/ci-pkg.json")); assert d["packages"]["mode"] == "strict-privacy-offline"; assert "package_network_queries" in d["meta"]["skipped_tier2"]'
           python3 scripts/scan.py --strict-privacy --no-auto-timeline --diff /tmp/ci-baseline.json
-          rm -f /tmp/ci-baseline.json
+          rm -f /tmp/ci-baseline.json /tmp/ci-pkg.json

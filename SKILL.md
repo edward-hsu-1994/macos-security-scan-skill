@@ -5,9 +5,11 @@ description: >-
   any Intel or Apple Silicon Mac (macOS 10.15+) to check for information-stealing
   malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers),
   suspicious LaunchDaemons/LaunchAgents, app login items, running processes from
-  temp/DMG/hidden paths, hidden implants, exfil staging, PATH hijacking, and
-  tampered developer or AI-agent toolchains. Use when the user asks to audit Mac
-  security, check for infostealers/malware, or investigate a suspected compromise.
+  temp/DMG/hidden paths, hidden implants, exfil staging, PATH hijacking,
+  tampered developer or AI-agent toolchains, and optional installed-package CVE /
+  update audits (`--packages`). Use when the user asks to audit Mac security,
+  check for infostealers/malware, inspect installed package vulnerabilities or
+  outdated tools, or investigate a suspected compromise.
 ---
 
 # macOS Execution Environment Security Scan
@@ -175,17 +177,37 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
   download context, plus automatic `±30m` filesystem + shell history +
   `QuarantineEventsV2` timeline around any `HIGH` finding with a timestamp
   (avoiding `~/Downloads` directory scans that would trigger macOS TCC popups).
+- **6. Optional Local Package Inventory, CVE & Update Audit (`--packages`)**:
+  Opt-in read-only inventory across Homebrew (Cellar & Caskroom, dual-arch),
+  macOS `softwareupdate` & `/Applications` / Mac App Store (`mas`), Python
+  global (`pip`, `pipx`, `uv tool`), Node global (`npm`, `pnpm`, `bun` — zero
+  `~/.npmrc` reads), Rust (`~/.cargo/.crates2.json`), Go (`go version -m` +
+  runtime `stdlib`), MacPorts, Conda, and RubyGems. When online (and not in
+  `--strict-privacy` or `--offline`), queries only allowlisted HTTPS endpoints
+  (`api.osv.dev`, `formulae.brew.sh`, `pypi.org`, `registry.npmjs.org`,
+  `crates.io`, `rubygems.org`, `proxy.golang.org`) sending strictly
+  `(ecosystem, name, version)`. Surfaces CVEs, Homebrew `disabled`/`deprecated`
+  packages, and pending macOS updates in main `findings`, while keeping regular
+  version updates in `## Package Inventory & Updates` (and explicitly noting
+  that OSV.dev does not fully index Homebrew CVEs).
 
 ### 2. Targeted Follow-Up & Cross-macOS Triage Judgment
 
-- For a suspected timestamp, file, tampered app bundle, or baseline drift check:
+- For a suspected timestamp, file, tampered app bundle, package vulnerability /
+  update check, or baseline drift check:
   ```bash
   "$PY" "$SKILL_DIR/scripts/scan.py" --around "YYYY-MM-DD HH:MM:SS" --window 30
   "$PY" "$SKILL_DIR/scripts/scan.py" --file /path/to/suspicious/file
   "$PY" "$SKILL_DIR/scripts/scan.py" --deep
+  "$PY" "$SKILL_DIR/scripts/scan.py" --packages
+  "$PY" "$SKILL_DIR/scripts/scan.py" --packages --offline
   "$PY" "$SKILL_DIR/scripts/scan.py" --diff /path/to/previous-baseline.json
   ```
-- Pass `--since-days 30` to widen recent context, `--deep` to run full strict
+- Pass `--packages` immediately on the initial scan if the user asks about
+  installed packages, CVEs/vulnerabilities, or outdated software (append
+  `--offline` if they want a local-only package inventory with zero network
+  requests; `--strict-privacy --packages` automatically forces offline mode).
+  Pass `--since-days 30` to widen recent context, `--deep` to run full strict
   `codesign --verify --strict` on running `/Applications` processes (detecting
   tampered app bundles / Electron `app.asar`), `--diff <prev.json>` to compare
   against a prior `--format json` snapshot, or `--verbose` when investigating
@@ -259,6 +281,7 @@ alongside the embed). Otherwise, output this Markdown structure directly:
 
 - **Suspected Time of Compromise**: `<YYYY-MM-DD HH:MM:SS & correlated download/command, or "None identified">`
 - **Recent Activity (Last `<N>` Days)**: `<count>` new persistence items, `<count>` installer downloads (`QuarantineEventsV2`), `<summary of verified dev tools & AI agent hooks/MCP servers>`.
+- **Package Inventory & Updates *(include when `--packages` was run)***: `<installed counts by ecosystem, pending macOS updates, outdated package summary, and Homebrew OSV coverage caveat>`.
 
 ## 4. Recommended Next Steps *(Read-Only — No Changes Made)*
 

@@ -15,7 +15,7 @@
 
 ---
 
-一套只讀、嚴格防洩密的 AI Agent Skill 與獨立 CLI 初篩腳本（`v2.3`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）以及開發者與 AI Agent 工具鏈的供應鏈竄改風險。
+一套只讀、嚴格防洩密的 AI Agent Skill 與獨立 CLI 初篩腳本（`v2.4`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）、開發者與 AI Agent 工具鏈的供應鏈竄改風險，以及選用的本機套件漏洞（CVE）與更新健檢（`--packages`）。
 
 ## 為什麼採用「腳本 + Skill」架構？
 
@@ -27,7 +27,7 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
 
 ## 零機密外洩隱私架構
 
-[`scripts/scan.py`](./scripts/scan.py) 中所有檔案讀取行為皆受 AST 靜態測試（`TestSourceAudit`）強制規範，僅允許透過五個受保護的讀取函式進行：
+[`scripts/scan.py`](./scripts/scan.py) 與 [`scripts/packages.py`](./scripts/packages.py) 中所有檔案讀取行為皆受 AST 靜態測試（`TestSourceAudit`）強制規範，僅允許透過五個受保護的讀取函式進行（且 AST 強制驗證 `scan.py` 零網路模組 import）：
 
 1. **Tier 1 — 憑證儲存區（永不開啟內容，防 Symlink 與 APFS 大小寫繞過）**
    `is_sensitive_path()` 會先解析符號連結並統一做大小寫正規化（防護 case-insensitive APFS 繞過），全面阻擋對以下路徑呼叫 `open()`：SSH、AWS、GPG、kube、Docker、Azure、gcloud、GitHub CLI、1Password/op、各類雲端 CLI（`doctl`、`fly`、`wrangler`、`vercel`、`netlify`、`supabase`、`stripe`、`ngrok`、`rclone`）、Keychains、Cookies、Safari/Chrome/Brave/Edge/Arc/Firefox 瀏覽器 Profile、密碼管理器、加密貨幣錢包、`.env*`、`.netrc`、`.npmrc`、`.pypirc`、`.git-credentials`、`.boto`、`.s3cfg`、`auth.json`、`*credentials*`、`*secret*`、`.pass`、`.username`、`*.pem`、`*.key`、`*.p12`、`*.kdbx` 與 `/etc/kcpassword`。一律僅檢視 `lstat` 檔案屬性（metadata）。
@@ -36,7 +36,9 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
 3. **`--strict-privacy` 極致隱私模式**
    完全跳過所有 Tier-2 文字檔、進程參數與 `QuarantineEventsV2` 下載紀錄讀取，僅依據檔案系統 metadata、程式碼簽章與二進位檔頭執行掃描。
 4. **絕不執行傾印機密的子指令或觸發互動提示**
-   絕不呼叫 `env`、`printenv`、`security find-*`、`sfltool` 或大範圍 `defaults read`，且所有子進程皆綁定 `stdin=/dev/null`。
+   絕不呼叫 `env`、`printenv`、`security find-*`、`sfltool` 或大範圍 `defaults read`，對備援套件 CLI 強制注入 `/dev/null` 設定路徑以避免讀取 `~/.npmrc` / `~/.pypirc`，且所有子進程皆綁定 `stdin=/dev/null`。
+5. **選用的白名單 HTTPS 套件查詢邊界（`--packages`）**
+   預設掃描維持 **100% 離線零網路連線**。僅在明確指定 `--packages`（且未加 `--offline` 或 `--strict-privacy`）時，`scripts/packages.py` 才會連線至受 AST 強制限制的 HTTPS 白名單主機（`api.osv.dev`、`formulae.brew.sh`、`pypi.org`、`registry.npmjs.org`、`crates.io`、`rubygems.org`、`proxy.golang.org`），且僅傳送 `(ecosystem, package_name, version)`，絕不外送路徑、帳號、主機名稱或設定檔。若同時指定 `--strict-privacy --packages`，將自動強制切換為純本機離線盤點。
 
 ## 跨 macOS 環境通用性
 
@@ -56,6 +58,7 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
 | **3. 執行中進程（Runtime）** | 從暫存區、`/Users/Shared`、掛載 DMG（`/Volumes/*`）或隱藏目錄執行且無信任簽章的進程（含執行後已自磁碟刪除的無檔進程）、未受信任的 TCP 監聽進程（`lsof`）、支援 `--deep` 嚴格驗證執行中 `/Applications` App 簽章；即時偵測 `osascript` 假密碼視窗或 Apple Notes／Shell 外傳、`dscl -authonly` 驗密、`curl` 壓縮檔／stdin 上傳、反向 Shell、Keychain 傾印指令 |
 | **4. 開發工具與 AI Agent** | 含時間戳的 `zsh` / `bash` / `fish` 指令歷史（ClickFix `pbpaste \| sh`、`base64 -d \| sh`、反向 Shell、解除隔離屬性、`curl \| sh`）、`$PATH` 與 `/etc/paths.d/*` 衛生及關鍵指令劫持偵測（含非登入環境未載入的使用者 bin 目錄）、開發工具 `codesign` + 公證驗證 + Homebrew `INSTALL_RECEIPT.json` 驗證 + 未受管 Script Wrapper、Python `site-packages/*.pth` 啟動載入檢查、Git 全域 hooks / `fsmonitor` / credential helper，以及 Claude / Codex / Cursor / Gemini / Antigravity / Zed / Continue / VS Code 的 hooks 與 MCP 設定（含直譯器腳本、本機 Mach-O 簽章、明文遠端 `http://` MCP 與未鎖定版本 `npx`/`uvx`） |
 | **5. 時間軸與下載紀錄** | 預設整理近 14 天新增常駐項與安裝包下載來源（`QuarantineEventsV2`），發現 `HIGH` 異常時自動展開 `±30 分鐘` 檔案建立、指令紀錄與下載來源關聯時間軸（亦可手動指定 `--around` 或 `--file`） |
+| **6. 本機套件漏洞與更新健檢（`--packages`，選用）** | 唯讀盤點 Homebrew（Cellar 與 Caskroom，支援雙架構）、macOS `softwareupdate` 與 `/Applications` / `mas`、Python 全域（`pip`、`pipx`、`uv tool`）、Node 全域（`npm`、`pnpm`、`bun`）、Rust（`cargo`）、Go（`go version -m` 與 `stdlib`）、MacPorts、Conda 與 RubyGems；透過 OSV.dev 批次查詢已知 CVE（內建純標準庫 CVSS v3 計分）、檢查 Homebrew `deprecated`/`disabled` 狀態（並誠實標註 OSV.dev 未完整收錄 Homebrew CVE）以及可更新版本 |
 
 ## 報告呈現與可選 Host UI
 
@@ -78,9 +81,11 @@ macos-security-scan-skill/
 ├── SKILL.md                  # AI Skill 操作指南、報告範本、UI 互動規範與防洩密規則
 ├── report-example.html       # 匿名化內嵌 HTML 報告版型範例
 ├── scripts/
-│   └── scan.py               # 只讀 macOS 資安初篩腳本（僅依賴 Python 3.8+ 標準庫）
+│   ├── scan.py               # 只讀離線 macOS 資安初篩主腳本（僅依賴 Python 3.8+ 標準庫）
+│   └── packages.py           # 選用載入的 --packages 本機套件盤點、OSV.dev 漏洞與更新檢查模組
 ├── tests/
-│   └── test_scan.py          # 61 項單元測試與 AST 檔案存取隱私稽核
+│   ├── test_scan.py          # 單元測試與 AST 檔案讀取／離線網路邊界隱私稽核
+│   └── test_packages.py      # 全離線 Mock 套件盤點、CVSS v3、OSV 與更新檢查單元測試
 ├── LICENSE                   # MIT 授權條款
 ├── README.md                 # 英文版說明文件
 └── README.zh-TW.md           # 繁體中文版說明文件
@@ -106,6 +111,12 @@ python3 scripts/scan.py --diff baseline.json
 
 # 深度模式：對執行中的 /Applications 進程執行完整嚴格 codesign 驗證
 python3 scripts/scan.py --deep
+
+# 納入本機套件盤點、已知漏洞（OSV.dev / 棄用狀態）與可用更新檢查
+python3 scripts/scan.py --packages
+
+# 純離線本機套件盤點（零對外網路連線）
+python3 scripts/scan.py --packages --offline
 
 # 擴大近期常駐項與下載紀錄的檢視區間（預設 14 天）
 python3 scripts/scan.py --since-days 30
