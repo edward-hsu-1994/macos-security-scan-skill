@@ -787,6 +787,21 @@ class TestPortability(unittest.TestCase):
         with mock.patch("platform.machine", return_value="x86_64"):
             self.assertTrue(scan.expected_adhoc(str(x86_bin), "unsigned"))
 
+    def test_homebrew_python_adhoc_no_resources_quirk(self):
+        cs_quirk = {
+            "signed": True, "valid": False, "adhoc": True, "authorities": [],
+            "error": "code has no resources but signature indicates they must be present",
+        }
+        cs_tampered = {
+            "signed": True, "valid": False, "adhoc": True, "authorities": [],
+            "error": "a sealed resource is missing or invalid",
+        }
+        with mock.patch.object(scan, "homebrew_keg_ok", return_value=True):
+            self.assertTrue(scan.is_benign_homebrew_adhoc_quirk("/opt/homebrew/Cellar/python@3.13/3.13.1/Python", cs_quirk))
+            self.assertFalse(scan.is_benign_homebrew_adhoc_quirk("/opt/homebrew/Cellar/python@3.13/3.13.1/Python", cs_tampered))
+        with mock.patch.object(scan, "homebrew_keg_ok", return_value=False):
+            self.assertFalse(scan.is_benign_homebrew_adhoc_quirk("/tmp/fake_python", cs_quirk))
+
     def test_clt_stub_git_skipped_and_gitconfig_fallback_parsed(self):
         with mock.patch("shutil.which", return_value="/usr/bin/git"), \
                 mock.patch("os.path.realpath", return_value="/usr/bin/git"), \

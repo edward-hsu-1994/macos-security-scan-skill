@@ -694,6 +694,16 @@ def expected_adhoc(realpath: str, cls: str = "adhoc") -> bool:
     return False
 
 
+def is_benign_homebrew_adhoc_quirk(realpath: str, cs: dict) -> bool:
+    """Homebrew keg framework binaries (e.g. Python.app) on arm64 often carry ad-hoc signatures lacking sealed resources."""
+    return (
+        sig_class(cs) == "invalid"
+        and bool(cs.get("adhoc"))
+        and homebrew_keg_ok(realpath)
+        and "code has no resources" in (cs.get("error") or "").lower()
+    )
+
+
 HIGH_RISK_LOCATIONS = ("temp_dir", "users_shared", "mounted_volume", "per_user_temp", "hidden_file_in_home")
 
 
@@ -2194,7 +2204,7 @@ def check_processes() -> dict:
         elif cls == "invalid" and any(a.startswith("Developer ID Application:") for a in cs.get("authorities") or []) \
                 and re.search(r"resource|subcomponent|sealed", cs.get("error") or "", re.I):
             sev, code = LOW, "process_resource_seal_broken"  # self-updating apps (Steam, JetBrains, AV) modify bundles
-        elif expected_adhoc(rp, cls):
+        elif expected_adhoc(rp, cls) or is_benign_homebrew_adhoc_quirk(rp, cs):
             return None
         elif cls in ("unsigned", "invalid"):
             sev, code = MEDIUM, "process_unsigned_or_invalid"
@@ -2255,7 +2265,7 @@ def check_processes() -> dict:
         if cls == "invalid" and any(a.startswith("Developer ID Application:") for a in cs.get("authorities") or []) \
                 and re.search(r"resource|subcomponent|sealed", cs.get("error") or "", re.I):
             continue
-        if expected_adhoc(rp, cls) and not li["exposed"] and loc not in HIGH_RISK_LOCATIONS:
+        if (expected_adhoc(rp, cls) or is_benign_homebrew_adhoc_quirk(rp, cs)) and not li["exposed"] and loc not in HIGH_RISK_LOCATIONS:
             continue
         key = (exe, li["addr"])
         if key in flagged_listener_keys:
@@ -2530,7 +2540,7 @@ def evaluate_tool(item: tuple) -> tuple:
         if cls in TRUSTED_SIG:
             rec["status"] = "verified"
             return rec, None
-        if cls in ("adhoc", "unsigned") and expected_adhoc(rp, cls):
+        if (cls in ("adhoc", "unsigned") and expected_adhoc(rp, cls)) or is_benign_homebrew_adhoc_quirk(rp, cs):
             rec["status"] = "expected_adhoc"
             return rec, None
         rec["status"] = "flagged"
