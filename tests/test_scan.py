@@ -901,6 +901,58 @@ class TestPortability(unittest.TestCase):
             scan.inspect_codesign.cache_clear()
 
 
+class TestBaselineDiff(unittest.TestCase):
+    def _sample_report(self, scan_time="2026-01-01 00:00:00", gatekeeper="enabled", services=None, agents=None, findings=None):
+        rep = {
+            "meta": {"version": "2.2.0", "scan_time": scan_time},
+            "baseline": {"info": {"sip": "enabled", "gatekeeper": gatekeeper, "filevault": "on",
+                                  "firewall": "enabled", "xprotect": "5380", "auto_login_enabled": False,
+                                  "active_proxies": {}, "active_system_extensions": [],
+                                  "managed_preference_domains": []}},
+            "persistence": {"services": services or [], "privileged_helpers": [], "authorization_plugins": []},
+            "toolchain": {"agent_entries": agents or [], "dev_tools": []},
+            "findings": findings or [],
+        }
+        rep["snapshot"] = scan.extract_snapshot(rep)
+        return rep
+
+    def test_diff_detects_posture_findings_and_inventory_changes(self):
+        prev = self._sample_report(
+            scan_time="2026-01-01 00:00:00",
+            services=[{"path": "/Library/LaunchAgents/a.plist", "target": "/Applications/A.app/A"}],
+            findings=[{"severity": "low", "check": "baseline", "code": "old_note", "title": "Old note", "path": "/old"}],
+        )
+        cur = self._sample_report(
+            scan_time="2026-01-10 00:00:00",
+            gatekeeper="disabled",
+            services=[
+                {"path": "/Library/LaunchAgents/a.plist", "target": "/Applications/A.app/A"},
+                {"path": "/Users/me/Library/LaunchAgents/evil.plist", "target": "/tmp/evil"},
+            ],
+            agents=[{"kind": "mcp", "name": "rogue", "source": "/Users/me/.mcp.json", "command_line": "npx -y rogue"}],
+            findings=[{"severity": "high", "check": "persistence", "code": "new_hit", "title": "New hit", "path": "/tmp/evil"}],
+        )
+        diff = scan.compute_baseline_diff(prev, cur)
+        self.assertTrue(diff["has_changes"])
+        self.assertEqual(diff["baseline_changes"]["gatekeeper"], {"before": "enabled", "after": "disabled"})
+        self.assertEqual(len(diff["new_findings"]), 1)
+        self.assertEqual(diff["new_findings"][0]["code"], "new_hit")
+        self.assertEqual(len(diff["resolved_findings"]), 1)
+        self.assertEqual(diff["resolved_findings"][0]["code"], "old_note")
+        self.assertEqual(len(diff["inventory_changes"]["launchd_services"]["added"]), 1)
+        self.assertEqual(len(diff["inventory_changes"]["agent_entries"]["added"]), 1)
+
+    def test_diff_no_changes_and_blocks_sensitive_path(self):
+        rep = self._sample_report()
+        diff = scan.compute_baseline_diff(rep, rep)
+        self.assertFalse(diff["has_changes"])
+        with tempfile.TemporaryDirectory() as d:
+            secret = Path(d) / ".netrc"
+            secret.write_text('{"findings": []}')
+            with mock.patch("builtins.open", side_effect=AssertionError("must not open sensitive path")):
+                self.assertIsNone(scan.safe_load_json(secret, "baseline diff snapshot", allow_in_strict=True))
+
+
 class TestEndToEnd(unittest.TestCase):
     def test_strict_privacy_json_scan(self):
         buf = io.StringIO()

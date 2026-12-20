@@ -242,9 +242,9 @@ def safe_read_head(path: Any, n: int = 512) -> Any:
         return None
 
 
-def safe_read_text(path: Any, max_bytes: int = 262144, purpose: str = "text") -> Any:
+def safe_read_text(path: Any, max_bytes: int = 262144, purpose: str = "text", allow_in_strict: bool = False) -> Any:
     """Tier 2 read: may incidentally contain secrets; callers must only emit redacted fields."""
-    if STRICT_PRIVACY:
+    if STRICT_PRIVACY and not allow_in_strict:
         _SKIPPED_TIER2.add(purpose)
         return None
     try:
@@ -279,8 +279,8 @@ def safe_load_plist(path: Any, max_bytes: int = 8 * 1024 * 1024) -> Any:
         raise ValueError(str(exc)[:160]) from None
 
 
-def safe_load_json(path: Any, purpose: str, max_bytes: int = 16 * 1024 * 1024) -> Any:
-    text = safe_read_text(path, max_bytes, purpose)
+def safe_load_json(path: Any, purpose: str, max_bytes: int = 16 * 1024 * 1024, allow_in_strict: bool = False) -> Any:
+    text = safe_read_text(path, max_bytes, purpose, allow_in_strict=allow_in_strict)
     if text is None:
         return None
     try:
@@ -3278,6 +3278,109 @@ def select_auto_anchors(findings: list, max_anchors: int = 3, min_gap: int = 600
 
 
 # ===========================================================================
+# Baseline Snapshot & Diff (strictly read-only comparison against a prior JSON report)
+# ===========================================================================
+DIFF_BASELINE_KEYS = ("sip", "gatekeeper", "filevault", "firewall", "xprotect", "auto_login_enabled", "active_proxies")
+DIFF_INVENTORY_LABELS = (
+    ("launchd_services", "LaunchD services"),
+    ("privileged_helpers", "Privileged helpers"),
+    ("authorization_plugins", "Authorization plugins"),
+    ("system_extensions", "Active system extensions"),
+    ("managed_preferences", "Managed preference domains"),
+    ("agent_entries", "AI agent hooks & MCP servers"),
+    ("dev_tools", "Developer tools"),
+)
+
+
+def extract_snapshot(report: dict) -> dict:
+    """Extract a compact, zero-secret inventory snapshot from a scan report for future `--diff` comparisons."""
+    existing = report.get("snapshot")
+    if isinstance(existing, dict) and "baseline" in existing:
+        return existing
+    binfo = (report.get("baseline") or {}).get("info") or {}
+    pers = report.get("persistence") or {}
+    tc = report.get("toolchain") or {}
+    services = [
+        f"{s.get('path')} -> {s.get('effective_target') or s.get('target') or ''}"
+        for s in (pers.get("services") or []) if isinstance(s, dict) and not s.get("stub")
+    ]
+    helpers = [h.get("path") for h in (pers.get("privileged_helpers") or []) if isinstance(h, dict) and h.get("path")]
+    auth_plugins = [a.get("path") for a in (pers.get("authorization_plugins") or []) if isinstance(a, dict) and a.get("path")]
+    sysexts = [
+        f"{e.get('bundle_id')} ({e.get('team_id')})"
+        for e in (binfo.get("active_system_extensions") or []) if isinstance(e, dict)
+    ]
+    agents = [
+        f"{a.get('kind')}:{a.get('name')} ({a.get('source')}) -> {a.get('command_line') or a.get('url') or ''}"
+        for a in (tc.get("agent_entries") or []) if isinstance(a, dict)
+    ]
+    dev_tools = [
+        f"{r.get('tool')}: {r.get('realpath')} [{r.get('status')}]"
+        for r in (tc.get("dev_tools") or []) if isinstance(r, dict)
+    ]
+    return {
+        "baseline": {k: binfo.get(k) for k in DIFF_BASELINE_KEYS},
+        "launchd_services": sorted(set(services)),
+        "privileged_helpers": sorted(set(helpers)),
+        "authorization_plugins": sorted(set(auth_plugins)),
+        "system_extensions": sorted(set(sysexts)),
+        "managed_preferences": sorted(set(binfo.get("managed_preference_domains") or [])),
+        "agent_entries": sorted(set(agents)),
+        "dev_tools": sorted(set(dev_tools)),
+    }
+
+
+def _finding_sig(f: dict) -> tuple:
+    return (f.get("severity", ""), f.get("check", ""), f.get("code", ""), f.get("path", "") or "", f.get("title", ""))
+
+
+def compute_baseline_diff(prev_report: dict, cur_report: dict) -> dict:
+    """Compare two scan reports and return posture changes, finding deltas, and inventory additions/removals."""
+    prev_meta = prev_report.get("meta") or {}
+    ps, cs = extract_snapshot(prev_report), extract_snapshot(cur_report)
+    baseline_changes = {}
+    for k in DIFF_BASELINE_KEYS:
+        pv, cv = (ps.get("baseline") or {}).get(k), (cs.get("baseline") or {}).get(k)
+        if pv != cv:
+            baseline_changes[k] = {"before": pv, "after": cv}
+
+    prev_f = {_finding_sig(f): f for f in (prev_report.get("findings") or []) if isinstance(f, dict)}
+    cur_f = {_finding_sig(f): f for f in (cur_report.get("findings") or []) if isinstance(f, dict)}
+    new_findings = [
+        {"severity": f.get("severity"), "check": f.get("check"), "code": f.get("code"),
+         "title": f.get("title"), "path": f.get("path")}
+        for k, f in cur_f.items() if k not in prev_f
+    ]
+    resolved_findings = [
+        {"severity": f.get("severity"), "check": f.get("check"), "code": f.get("code"),
+         "title": f.get("title"), "path": f.get("path")}
+        for k, f in prev_f.items() if k not in cur_f
+    ]
+    new_findings.sort(key=lambda x: (SEV_ORDER.get(x["severity"], 9), x["check"] or "", x["title"] or ""))
+    resolved_findings.sort(key=lambda x: (SEV_ORDER.get(x["severity"], 9), x["check"] or "", x["title"] or ""))
+
+    inventory_changes: dict = {}
+    for key, _label in DIFF_INVENTORY_LABELS:
+        pset = set(ps.get(key) or [])
+        cset = set(cs.get(key) or [])
+        added = sorted(cset - pset)
+        removed = sorted(pset - cset)
+        if added or removed:
+            inventory_changes[key] = {"added": added, "removed": removed}
+
+    has_changes = bool(baseline_changes or new_findings or resolved_findings or inventory_changes)
+    return {
+        "previous_scan_time": prev_meta.get("scan_time", "unknown"),
+        "previous_version": prev_meta.get("version", "unknown"),
+        "has_changes": has_changes,
+        "baseline_changes": baseline_changes,
+        "new_findings": new_findings,
+        "resolved_findings": resolved_findings,
+        "inventory_changes": inventory_changes,
+    }
+
+
+# ===========================================================================
 # Rendering
 # ===========================================================================
 def _fmt_val(v: Any) -> str:
@@ -3394,6 +3497,39 @@ def render_text(report: dict, verbose: bool = False) -> str:
         for q in tl["quarantine_events"]:
             L.append(f"  - {q['time']} | {q['agent']} | origin={q['origin']} | data={q['data']}")
 
+    if report.get("diff"):
+        d = report["diff"]
+        L.append("")
+        L.append(f"## Baseline Diff (vs {d.get('previous_scan_time', 'unknown')}, v{d.get('previous_version', '?')})")
+        if d.get("error"):
+            L.append(f"- ERROR: {d['error']}")
+        elif not d.get("has_changes"):
+            L.append("- No changes detected since previous baseline.")
+        else:
+            for k, ch in (d.get("baseline_changes") or {}).items():
+                L.append(f"- Baseline `{k}` changed: {ch['before']} -> {ch['after']}")
+            if d.get("new_findings"):
+                L.append(f"- New findings ({len(d['new_findings'])}):")
+                for nf in d["new_findings"][:25]:
+                    p_s = f" — `{nf['path']}`" if nf.get("path") else ""
+                    L.append(f"  - + [{str(nf['severity']).upper()}] [{nf['check']}] {nf['title']}{p_s}")
+            if d.get("resolved_findings"):
+                L.append(f"- Resolved findings ({len(d['resolved_findings'])}):")
+                for rf in d["resolved_findings"][:25]:
+                    p_s = f" — `{rf['path']}`" if rf.get("path") else ""
+                    L.append(f"  - - [{str(rf['severity']).upper()}] [{rf['check']}] {rf['title']}{p_s}")
+            inv_labels = dict(DIFF_INVENTORY_LABELS)
+            for key, ch in (d.get("inventory_changes") or {}).items():
+                lbl = inv_labels.get(key, key)
+                if ch.get("added"):
+                    L.append(f"- Added {lbl} ({len(ch['added'])}):")
+                    for item in ch["added"][:20]:
+                        L.append(f"  - + `{item}`")
+                if ch.get("removed"):
+                    L.append(f"- Removed {lbl} ({len(ch['removed'])}):")
+                    for item in ch["removed"][:20]:
+                        L.append(f"  - - `{item}`")
+
     if verbose:
         L.append("")
         L.append("## Verbose inventory")
@@ -3499,7 +3635,7 @@ def build_report(args: argparse.Namespace) -> dict:
 
     recent_inst, recent_err = query_quarantine(since_epoch, time.time() + 60, installers_only=True, limit=15)
 
-    return {
+    report_dict: dict = {
         "meta": {
             "version": VERSION, "scan_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "duration_s": round(time.time() - t0, 1), "hostname": platform.node() or "unknown",
@@ -3518,6 +3654,16 @@ def build_report(args: argparse.Namespace) -> dict:
         "recent_installers": recent_inst,
         "recent_installers_error": recent_err,
     }
+    report_dict["snapshot"] = extract_snapshot(report_dict)
+    diff_path = getattr(args, "diff_path", None)
+    if diff_path:
+        dp = os.path.expanduser(diff_path)
+        prev = safe_load_json(dp, "baseline diff snapshot", allow_in_strict=True)
+        if isinstance(prev, dict) and ("findings" in prev or "snapshot" in prev):
+            report_dict["diff"] = compute_baseline_diff(prev, report_dict)
+        else:
+            report_dict["diff"] = {"error": f"Could not load valid baseline JSON from {dp}"}
+    return report_dict
 
 
 def main(argv: Any = None) -> int:
@@ -3531,6 +3677,8 @@ def main(argv: Any = None) -> int:
     parser.add_argument("--strict-privacy", action="store_true",
                         help="Skip every file/output that could incidentally contain a secret (shell rc/history, "
                              "agent & git configs, script previews, process args). Metadata + signatures only.")
+    parser.add_argument("--diff", dest="diff_path",
+                        help="Read-only diff against a previous `--format json` scan report to highlight new/changed items.")
     parser.add_argument("--deep", action="store_true",
                         help="Run full strict codesign verification on running /Applications processes (slower, detects tampered app bundles).")
     parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format (default text).")
