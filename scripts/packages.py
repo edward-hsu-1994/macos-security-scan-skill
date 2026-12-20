@@ -1136,3 +1136,605 @@ def collect_all_local(ctx: ScanContext, online: bool = True) -> tuple:
             except Exception as exc:  # pragma: no cover
                 all_errors.append({"source": name, "error": ctx.redact(str(exc))[:180]})
     return deduplicate_records(all_records), macos_updates, all_errors
+
+
+# ===========================================================================
+# Online OSV.dev Batch Vulnerability Client & Registry Update Checkers
+# ===========================================================================
+OSV_BATCH_LIMIT = 500
+MAX_OSV_DETAIL_FETCHES = 50
+MAX_REGISTRY_CHECKS_PER_ECOSYSTEM = 200
+MAX_CRATES_IO_UPDATE_CHECKS = 50
+
+COVERAGE_NOTES = [
+    "Homebrew CVEs are not fully indexed by OSV.dev; Homebrew lifecycle flags (deprecated/disabled) and available updates were checked instead.",
+    "Outbound queries (when online) contact only allowlisted HTTPS registries/OSV.dev with (ecosystem, package_name, version) — zero local paths or configs are sent.",
+]
+
+
+def _fmt_http_error(ctx: ScanContext, exc: Exception) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code}"
+    if isinstance(exc, urllib.error.URLError):
+        return ctx.redact(f"URL error: {exc.reason}")[:160]
+    return ctx.redact(str(exc))[:160]
+
+
+def _normalize_osv_query_version(osv_eco: str, pkg_name: str, version: str) -> str:
+    v = (version or "").strip()
+    if not v:
+        return ""
+    if osv_eco == "Go":
+        if pkg_name == "stdlib":
+            if v.lower().startswith("go"):
+                v = v[2:]
+            if v[:1] in ("v", "V"):
+                v = v[1:]
+            return v
+        if not v.startswith("v") and v[0].isdigit():
+            return f"v{v}"
+        return v
+    if v[:1] in ("v", "V") and len(v) > 1 and v[1].isdigit():
+        return v[1:]
+    return v
+
+
+def _extract_fixed_version(vuln: dict, osv_eco: str, pkg_name: str) -> str:
+    candidates: list = []
+    for aff in (vuln.get("affected") or []):
+        if not isinstance(aff, dict):
+            continue
+        pkg = aff.get("package") or {}
+        if isinstance(pkg, dict):
+            a_eco = str(pkg.get("ecosystem") or "")
+            a_name = str(pkg.get("name") or "")
+            if a_eco and a_eco.lower() != osv_eco.lower():
+                continue
+            if a_name and a_name.lower() != pkg_name.lower():
+                continue
+        for rng in (aff.get("ranges") or []):
+            if not isinstance(rng, dict):
+                continue
+            for ev in (rng.get("events") or []):
+                if isinstance(ev, dict) and ev.get("fixed"):
+                    candidates.append(str(ev["fixed"]).strip())
+    if not candidates:
+        return ""
+    best = candidates[0]
+    for cand in candidates[1:]:
+        cmp_res = _compare_versions(cand, best)
+        if cmp_res is not None and cmp_res < 0:
+            best = cand
+    return best
+
+
+def check_osv_vulnerabilities(
+    ctx: ScanContext,
+    records: list,
+    *,
+    max_detail_fetches: int = MAX_OSV_DETAIL_FETCHES,
+) -> tuple:
+    """Batch-query OSV.dev for all eligible packages and populate `rec['vulns']`.
+    Returns (truncated_detail_count, errors).
+    """
+    errors: list = []
+    ua = f"macos-security-scan/{ctx.version}"
+
+    key_to_records: dict = {}
+    ordered_keys: list = []
+    for rec in records:
+        osv_eco = rec.get("osv_ecosystem") or ""
+        if not osv_eco:
+            continue
+        if rec.get("status") == "unknown_version" or _is_incomparable_version(rec.get("version") or ""):
+            continue
+        q_ver = _normalize_osv_query_version(osv_eco, rec["name"], rec["version"])
+        if not q_ver:
+            continue
+        qkey = (osv_eco, rec["name"], q_ver)
+        if qkey not in key_to_records:
+            key_to_records[qkey] = []
+            ordered_keys.append(qkey)
+        key_to_records[qkey].append(rec)
+
+    if not ordered_keys:
+        return 0, errors
+
+    key_vuln_ids: dict = {}
+    unique_ids: list = []
+    seen_ids: set = set()
+
+    for start in range(0, len(ordered_keys), OSV_BATCH_LIMIT):
+        chunk = ordered_keys[start:start + OSV_BATCH_LIMIT]
+        payload = {
+            "queries": [
+                {"package": {"name": name, "ecosystem": eco}, "version": ver}
+                for (eco, name, ver) in chunk
+            ]
+        }
+        try:
+            resp = _https_request(
+                "https://api.osv.dev/v1/querybatch",
+                method="POST",
+                json_body=payload,
+                timeout=DEFAULT_TIMEOUT_S,
+                max_bytes=DEFAULT_MAX_BYTES,
+                user_agent=ua,
+            )
+        except Exception as exc:
+            errors.append({"source": "osv.dev/querybatch", "error": _fmt_http_error(ctx, exc)})
+            continue
+
+        results = (resp.get("results") or []) if isinstance(resp, dict) else []
+        for qkey, item in zip(chunk, results):
+            if not isinstance(item, dict):
+                continue
+            vlist = item.get("vulns") or []
+            if not isinstance(vlist, list) or not vlist:
+                continue
+            ids_for_key: list = []
+            for vobj in vlist:
+                if isinstance(vobj, dict) and vobj.get("id"):
+                    vid = str(vobj["id"]).strip()
+                    ids_for_key.append(vid)
+                    if vid not in seen_ids:
+                        seen_ids.add(vid)
+                        unique_ids.append(vid)
+            if ids_for_key:
+                key_vuln_ids[qkey] = ids_for_key
+
+    if not unique_ids:
+        return 0, errors
+
+    ids_to_fetch = unique_ids[:max_detail_fetches]
+    unfetched_ids = set(unique_ids[max_detail_fetches:])
+    truncated_count = len(unfetched_ids)
+
+    vuln_details: dict = {}
+
+    def _fetch_one(vid: str) -> tuple:
+        safe_id = urllib.parse.quote(vid, safe="")
+        data = _https_request(
+            f"https://api.osv.dev/v1/vulns/{safe_id}",
+            timeout=DEFAULT_TIMEOUT_S,
+            max_bytes=DEFAULT_MAX_BYTES,
+            user_agent=ua,
+        )
+        return vid, data
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futs = {pool.submit(_fetch_one, vid): vid for vid in ids_to_fetch}
+        for fut, vid in futs.items():
+            try:
+                _, detail = fut.result()
+                if isinstance(detail, dict):
+                    vuln_details[vid] = detail
+            except Exception as exc:
+                errors.append({"source": f"osv.dev/vulns/{vid}", "error": _fmt_http_error(ctx, exc)})
+
+    for qkey, vids in key_vuln_ids.items():
+        osv_eco, pkg_name, _ = qkey
+        target_recs = key_to_records.get(qkey) or []
+        for vid in vids:
+            if vid in unfetched_ids or vid not in vuln_details:
+                entry = {
+                    "id": vid,
+                    "cves": [vid] if vid.startswith("CVE-") else [],
+                    "severity": MEDIUM,
+                    "summary": "Advisory detail fetch skipped (rate/cap limit or error); review advisory ID manually.",
+                    "fixed_version": "",
+                    "unfetched_detail": True,
+                }
+            else:
+                det = vuln_details[vid]
+                if det.get("withdrawn"):
+                    continue
+                aliases = [str(a) for a in (det.get("aliases") or []) if isinstance(a, str)]
+                cves = [a for a in ([vid] + aliases) if a.startswith("CVE-")]
+                # Deduplicate preserving order
+                cves = list(dict.fromkeys(cves))
+                summary_raw = str(det.get("summary") or det.get("details") or "").strip().splitlines()
+                summary = ctx.redact(summary_raw[0] if summary_raw else "")[:240]
+                entry = {
+                    "id": vid,
+                    "cves": cves,
+                    "severity": _severity_from_osv(det),
+                    "summary": summary,
+                    "fixed_version": _extract_fixed_version(det, osv_eco, pkg_name),
+                    "unfetched_detail": False,
+                }
+            for rec in target_recs:
+                rec["vulns"].append(dict(entry))
+
+    return truncated_count, errors
+
+
+def _escape_go_module_path(mod_path: str) -> str:
+    """Escape uppercase letters as '!' + lowercase per Go module proxy protocol."""
+    out: list = []
+    for ch in mod_path:
+        if "A" <= ch <= "Z":
+            out.append("!" + ch.lower())
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _check_homebrew_updates(ctx: ScanContext, records: list, ua: str) -> list:
+    errors: list = []
+    formula_recs = [r for r in records if r["ecosystem"] == "Homebrew"]
+    cask_recs = [r for r in records if r["ecosystem"] == "Homebrew Cask"]
+
+    if formula_recs:
+        try:
+            items = _https_request(
+                "https://formulae.brew.sh/api/formula.json",
+                timeout=BULK_TIMEOUT_S,
+                max_bytes=BULK_HOMEBREW_MAX_BYTES,
+                user_agent=ua,
+            )
+            fmap = {str(it.get("name")): it for it in (items or []) if isinstance(it, dict) and it.get("name")}
+            for rec in formula_recs:
+                tap = rec.get("tap") or ""
+                if tap and tap not in ("homebrew/core",):
+                    if rec["name"] not in fmap:
+                        rec["status"] = "unknown_tap"
+                        continue
+                meta = fmap.get(rec["name"])
+                if not meta:
+                    rec["status"] = "unknown_tap"
+                    continue
+                if meta.get("disabled"):
+                    rec["lifecycle"] = "disabled"
+                    rec["lifecycle_reason"] = ctx.redact(str(meta.get("disable_reason") or "disabled in homebrew/core"))[:160]
+                elif meta.get("deprecated"):
+                    rec["lifecycle"] = "deprecated"
+                    rec["lifecycle_reason"] = ctx.redact(str(meta.get("deprecation_reason") or "deprecated in homebrew/core"))[:160]
+
+                versions = meta.get("versions") or {}
+                stable = str(versions.get("stable") or "").strip() if isinstance(versions, dict) else ""
+                rev = int(meta.get("revision") or 0)
+                if stable and rec["status"] != "unknown_version":
+                    latest_disp = f"{stable}_{rev}" if rev > 0 else stable
+                    rec["latest_version"] = latest_disp
+                    cmp_res = _compare_homebrew_formula(rec["raw_version"], stable, rev)
+                    if cmp_res == -1:
+                        rec["update_available"] = True
+        except Exception as exc:
+            errors.append({"source": "formulae.brew.sh/formula.json", "error": _fmt_http_error(ctx, exc)})
+
+    if cask_recs:
+        try:
+            items = _https_request(
+                "https://formulae.brew.sh/api/cask.json",
+                timeout=BULK_TIMEOUT_S,
+                max_bytes=BULK_HOMEBREW_MAX_BYTES,
+                user_agent=ua,
+            )
+            cmap = {str(it.get("token")): it for it in (items or []) if isinstance(it, dict) and it.get("token")}
+            for rec in cask_recs:
+                meta = cmap.get(rec["name"])
+                if not meta:
+                    rec["status"] = "unknown_tap"
+                    continue
+                if meta.get("disabled"):
+                    rec["lifecycle"] = "disabled"
+                    rec["lifecycle_reason"] = ctx.redact(str(meta.get("disable_reason") or "disabled in homebrew/cask"))[:160]
+                elif meta.get("deprecated"):
+                    rec["lifecycle"] = "deprecated"
+                    rec["lifecycle_reason"] = ctx.redact(str(meta.get("deprecation_reason") or "deprecated in homebrew/cask"))[:160]
+
+                latest_ver = str(meta.get("version") or "").strip()
+                if latest_ver and rec["status"] != "unknown_version" and not _is_incomparable_version(latest_ver):
+                    rec["latest_version"] = latest_ver
+                    if _compare_versions(rec["version"], latest_ver) == -1:
+                        rec["update_available"] = True
+        except Exception as exc:
+            errors.append({"source": "formulae.brew.sh/cask.json", "error": _fmt_http_error(ctx, exc)})
+
+    return errors
+
+
+_MAS_OUTDATED_RE = re.compile(r"^\s*(\d+)\s+(.+?)\s+\(([^()]+?)\s*->\s*([^()]+?)\)\s*$")
+
+
+def _check_mas_updates(ctx: ScanContext, records: list) -> list:
+    errors: list = []
+    mas_recs = [r for r in records if r["ecosystem"] == "Mac App Store"]
+    if not mas_recs:
+        return errors
+    mas_bin = shutil.which("mas")
+    if not mas_bin:
+        return errors
+    rc, out, err = ctx.run_user_cmd([mas_bin, "outdated"], timeout=20)
+    if rc == 0 and out:
+        by_id = {r.get("mas_id"): r for r in mas_recs if r.get("mas_id")}
+        by_name = {r["name"]: r for r in mas_recs}
+        for ln in out.splitlines():
+            m = _MAS_OUTDATED_RE.match(ln)
+            if not m:
+                continue
+            aid, name, _cur, latest = m.group(1), m.group(2).strip(), m.group(3).strip(), m.group(4).strip()
+            target = by_id.get(aid) or by_name.get(name)
+            if target:
+                target["latest_version"] = latest
+                target["update_available"] = True
+    elif rc not in (0, 127):
+        errors.append({"source": "mas outdated", "error": ctx.redact((err or out).strip())[:160]})
+    return errors
+
+
+def _fetch_registry_latest(eco: str, name: str, ua: str) -> str:
+    if eco == "PyPI":
+        q = urllib.parse.quote(name, safe="")
+        data = _https_request(f"https://pypi.org/pypi/{q}/json", user_agent=ua)
+        return str(((data or {}).get("info") or {}).get("version") or "").strip()
+    if eco == "npm":
+        q = urllib.parse.quote(name, safe="")
+        data = _https_request(f"https://registry.npmjs.org/{q}/latest", user_agent=ua)
+        return str((data or {}).get("version") or "").strip()
+    if eco == "crates.io":
+        q = urllib.parse.quote(name, safe="")
+        data = _https_request(f"https://crates.io/api/v1/crates/{q}", user_agent=ua)
+        crate = (data or {}).get("crate") or {}
+        return str(crate.get("max_stable_version") or crate.get("max_version") or "").strip()
+    if eco == "Go":
+        esc = _escape_go_module_path(name)
+        q = urllib.parse.quote(esc, safe="/!._-~")
+        data = _https_request(f"https://proxy.golang.org/{q}/@latest", user_agent=ua)
+        return str((data or {}).get("Version") or "").strip()
+    if eco == "RubyGems":
+        q = urllib.parse.quote(name, safe="")
+        data = _https_request(f"https://rubygems.org/api/v1/gems/{q}.json", user_agent=ua)
+        return str((data or {}).get("version") or "").strip()
+    return ""
+
+
+def check_all_updates(ctx: ScanContext, records: list) -> list:
+    """Check latest available versions across Homebrew, mas, PyPI, npm, crates.io, Go, and RubyGems."""
+    errors: list = []
+    ua = f"macos-security-scan/{ctx.version}"
+
+    errors.extend(_check_homebrew_updates(ctx, records, ua))
+    errors.extend(_check_mas_updates(ctx, records))
+
+    registry_ecos = ("PyPI", "npm", "Go", "RubyGems", "crates.io")
+    grouped: dict = {e: {} for e in registry_ecos}
+    for rec in records:
+        eco = rec["ecosystem"]
+        if eco not in grouped:
+            continue
+        if rec.get("status") in ("unsupported", "unknown_version"):
+            continue
+        grouped[eco].setdefault(rec["name"], []).append(rec)
+
+    # Parallel registry lookups for PyPI, npm, Go, RubyGems (capped at 200 unique names/ecosystem)
+    parallel_jobs: list = []
+    for eco in ("PyPI", "npm", "Go", "RubyGems"):
+        names = sorted(grouped[eco].keys())
+        for nm in names[:MAX_REGISTRY_CHECKS_PER_ECOSYSTEM]:
+            parallel_jobs.append((eco, nm))
+        for nm in names[MAX_REGISTRY_CHECKS_PER_ECOSYSTEM:]:
+            for rec in grouped[eco][nm]:
+                rec["status"] = "truncated"
+
+    def _run_one(item: tuple) -> tuple:
+        eco, nm = item
+        latest = _fetch_registry_latest(eco, nm, ua)
+        return eco, nm, latest
+
+    if parallel_jobs:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            futs = {pool.submit(_run_one, job): job for job in parallel_jobs}
+            for fut, (eco, nm) in futs.items():
+                try:
+                    _, _, latest = fut.result()
+                    if latest:
+                        for rec in grouped[eco][nm]:
+                            rec["latest_version"] = latest
+                            if _compare_versions(rec["version"], latest) == -1:
+                                rec["update_available"] = True
+                except Exception as exc:
+                    for rec in grouped[eco][nm]:
+                        rec["status"] = "error"
+                    errors.append({"source": f"{eco}:{nm}", "error": _fmt_http_error(ctx, exc)})
+
+    # Serialized crates.io update checks (concurrency=1, cap=50) to respect crates.io crawler policy
+    crate_names = sorted(grouped["crates.io"].keys())
+    for nm in crate_names[MAX_CRATES_IO_UPDATE_CHECKS:]:
+        for rec in grouped["crates.io"][nm]:
+            rec["status"] = "truncated"
+    for nm in crate_names[:MAX_CRATES_IO_UPDATE_CHECKS]:
+        try:
+            latest = _fetch_registry_latest("crates.io", nm, ua)
+            if latest:
+                for rec in grouped["crates.io"][nm]:
+                    rec["latest_version"] = latest
+                    if _compare_versions(rec["version"], latest) == -1:
+                        rec["update_available"] = True
+        except Exception as exc:
+            for rec in grouped["crates.io"][nm]:
+                rec["status"] = "error"
+            errors.append({"source": f"crates.io:{nm}", "error": _fmt_http_error(ctx, exc)})
+            if isinstance(exc, urllib.error.HTTPError) and exc.code in (429, 403):
+                # Stop further crates.io update requests immediately on rate-limit
+                break
+
+    return errors
+
+
+def build_package_findings(ctx: ScanContext, records: list, macos_updates: list) -> list:
+    """Convert CVEs, disabled/deprecated packages, and pending macOS updates into main scan findings."""
+    findings: list = []
+    seen_vuln_keys: set = set()
+
+    for rec in records:
+        eco = rec["ecosystem"]
+        name = rec["name"]
+        ver = rec["raw_version"]
+        path = rec.get("installed_path") or None
+        sources = ", ".join(rec.get("sources") or [rec["source"]])
+
+        for v in (rec.get("vulns") or []):
+            vid = v["id"]
+            dedupe_k = (eco, name, ver, vid)
+            if dedupe_k in seen_vuln_keys:
+                continue
+            seen_vuln_keys.add(dedupe_k)
+            sev = v.get("severity") or LOW
+            if v.get("unfetched_detail"):
+                code = "pkg_vuln_unfetched_detail"
+            else:
+                code = f"pkg_vuln_{sev}"
+            cves = v.get("cves") or []
+            id_label = f"{vid} ({', '.join(cves)})" if (cves and vid not in cves) else vid
+            fix_hint = f" (fixed in {v['fixed_version']})" if v.get("fixed_version") else ""
+            findings.append(ctx.finding(
+                sev, "packages", code,
+                f"Vulnerable {eco} package `{name}` {ver}: {id_label}{fix_hint}",
+                path=path,
+                ecosystem=eco,
+                package=name,
+                installed_version=ver,
+                vuln_id=vid,
+                cves=cves,
+                fixed_version=v.get("fixed_version") or "",
+                summary=v.get("summary") or "",
+                sources=sources,
+            ))
+
+        lifecycle = rec.get("lifecycle")
+        if lifecycle == "disabled":
+            findings.append(ctx.finding(
+                MEDIUM, "packages", "pkg_disabled",
+                f"Disabled {eco} package `{name}` {ver} is installed ({rec.get('lifecycle_reason') or 'disabled upstream'})",
+                path=path,
+                ecosystem=eco,
+                package=name,
+                installed_version=ver,
+                reason=rec.get("lifecycle_reason") or "",
+            ))
+        elif lifecycle == "deprecated":
+            findings.append(ctx.finding(
+                LOW, "packages", "pkg_deprecated",
+                f"Deprecated {eco} package `{name}` {ver} is installed ({rec.get('lifecycle_reason') or 'deprecated upstream'})",
+                path=path,
+                ecosystem=eco,
+                package=name,
+                installed_version=ver,
+                reason=rec.get("lifecycle_reason") or "",
+            ))
+
+    for upd in macos_updates:
+        rec_flag = bool(upd.get("recommended"))
+        title = upd.get("title") or upd.get("label") or "macOS Update"
+        ver = upd.get("version") or ""
+        is_sec = rec_flag or any(w in title.lower() for w in ("security", "xprotect", "rapid security", "macos"))
+        sev = MEDIUM if is_sec else LOW
+        code = "macos_update_available" if is_sec else "macos_update_optional"
+        findings.append(ctx.finding(
+            sev, "packages", code,
+            f"Pending macOS software update: {title}" + (f" ({ver})" if ver else ""),
+            label=upd.get("label") or "",
+            version=ver,
+            recommended=rec_flag,
+            action=upd.get("action") or "",
+        ))
+
+    return findings
+
+
+def audit_packages(ctx: ScanContext, *, online: bool = True, strict_privacy: bool = False) -> dict:
+    """Top-level orchestrator invoked by scripts/scan.py when `--packages` is enabled."""
+    effective_online = bool(online and not strict_privacy)
+    if strict_privacy:
+        mode = "strict-privacy-offline"
+        skipped_tier2: Optional[str] = "package_network_queries"
+    elif not online:
+        mode = "offline"
+        skipped_tier2 = None
+    else:
+        mode = "online"
+        skipped_tier2 = None
+
+    records, macos_updates, errors = collect_all_local(ctx, online=effective_online)
+
+    osv_truncated = 0
+    if effective_online:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            fut_osv = pool.submit(check_osv_vulnerabilities, ctx, records)
+            fut_upd = pool.submit(check_all_updates, ctx, records)
+            osv_truncated, osv_errs = fut_osv.result()
+            upd_errs = fut_upd.result()
+        errors.extend(osv_errs)
+        errors.extend(upd_errs)
+    else:
+        for rec in records:
+            if rec["status"] == "ok":
+                rec["status"] = "offline"
+
+    findings = build_package_findings(ctx, records, macos_updates)
+
+    by_eco: dict = {}
+    updates_list: list = []
+    total_vulns = 0
+    total_outdated = 0
+    total_deprecated = 0
+    total_disabled = 0
+
+    for rec in records:
+        eco = rec["ecosystem"]
+        st = by_eco.setdefault(eco, {
+            "installed": 0, "outdated": 0, "vulns": 0,
+            "deprecated": 0, "disabled": 0, "truncated": 0,
+        })
+        st["installed"] += 1
+        vcnt = len(rec.get("vulns") or [])
+        if vcnt:
+            st["vulns"] += vcnt
+            total_vulns += vcnt
+        if rec.get("update_available"):
+            st["outdated"] += 1
+            total_outdated += 1
+            updates_list.append({
+                "ecosystem": eco,
+                "name": rec["name"],
+                "version": rec["raw_version"],
+                "latest_version": rec["latest_version"],
+                "source": ", ".join(rec.get("sources") or [rec["source"]]),
+            })
+        if rec.get("lifecycle") == "deprecated":
+            st["deprecated"] += 1
+            total_deprecated += 1
+        elif rec.get("lifecycle") == "disabled":
+            st["disabled"] += 1
+            total_disabled += 1
+        if rec.get("status") == "truncated":
+            st["truncated"] += 1
+
+    updates_list.sort(key=lambda u: (u["ecosystem"], u["name"]))
+    records.sort(key=lambda r: (r["ecosystem"], r["name"], r["raw_version"]))
+
+    pkg_report = {
+        "mode": mode,
+        "stats": {
+            "total_installed": len(records),
+            "total_vulns": total_vulns,
+            "total_outdated": total_outdated,
+            "total_deprecated": total_deprecated,
+            "total_disabled": total_disabled,
+            "macos_updates_pending": len(macos_updates),
+            "osv_detail_truncated": osv_truncated,
+            "by_ecosystem": dict(sorted(by_eco.items())),
+        },
+        "coverage_notes": list(COVERAGE_NOTES),
+        "macos_updates": macos_updates,
+        "updates": updates_list,
+        "errors": errors,
+        "inventory": records,
+    }
+    return {
+        "findings": findings,
+        "report": pkg_report,
+        "skipped_tier2": skipped_tier2,
+    }

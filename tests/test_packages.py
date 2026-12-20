@@ -493,5 +493,185 @@ class TestLocalCollectors(unittest.TestCase):
         self.assertEqual(httpx_rec["sources"], ["pip", "pipx"])
 
 
+class TestOnlineAdvisoriesUpdatesAndOrchestrator(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.ctx = _make_test_ctx(self.home)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_osv_batch_chunking_go_normalization_withdrawn_and_detail_cap(self):
+        recs = [
+            packages._make_record("PyPI", "urllib3", "2.0.5", "pip", osv_ecosystem="PyPI"),
+            packages._make_record("Go", "golang.org/x/net", "0.17.0", "go-bin", osv_ecosystem="Go"),
+            packages._make_record("Go", "stdlib", "go1.21.1", "go-runtime", osv_ecosystem="Go"),
+            packages._make_record("npm", "unversioned", "^1.0.0", "bun-global", osv_ecosystem="npm"),
+        ]
+        # Pad 502 synthetic PyPI items to verify >500 batch chunking (2 POST calls)
+        for i in range(502):
+            recs.append(packages._make_record("PyPI", f"pkg-{i}", "1.0.0", "pip", osv_ecosystem="PyPI"))
+
+        batch_calls = []
+
+        def fake_http(url, *, method="GET", json_body=None, timeout=8, max_bytes=2097152, user_agent=""):
+            if url == "https://api.osv.dev/v1/querybatch":
+                batch_calls.append(json_body["queries"])
+                results = []
+                for q in json_body["queries"]:
+                    pkg = q["package"]["name"]
+                    ver = q["version"]
+                    if pkg == "urllib3":
+                        results.append({"vulns": [{"id": "GHSA-high-1"}, {"id": "GHSA-withdrawn"}]})
+                    elif pkg == "golang.org/x/net":
+                        # Verify Go module version gained leading 'v'
+                        self.assertEqual(ver, "v0.17.0")
+                        results.append({"vulns": [{"id": "GO-2023-2102"}]})
+                    elif pkg == "stdlib":
+                        # Verify Go stdlib stripped 'go' prefix
+                        self.assertEqual(ver, "1.21.1")
+                        results.append({"vulns": [{"id": "GO-2024-9999"}]})
+                    else:
+                        results.append({})
+                return {"results": results}
+            if url.endswith("/GHSA-high-1"):
+                return {
+                    "id": "GHSA-high-1",
+                    "aliases": ["CVE-2023-45803"],
+                    "summary": "urllib3 request body leak on redirect",
+                    "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}],
+                    "affected": [{
+                        "package": {"ecosystem": "PyPI", "name": "urllib3"},
+                        "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "2.0.0"}, {"fixed": "2.0.7"}]}],
+                    }],
+                }
+            if url.endswith("/GHSA-withdrawn"):
+                return {"id": "GHSA-withdrawn", "withdrawn": "2024-01-01T00:00:00Z", "summary": "withdrawn"}
+            if url.endswith("/GO-2023-2102"):
+                return {
+                    "id": "GO-2023-2102",
+                    "aliases": ["CVE-2023-44487"],
+                    "summary": "HTTP/2 rapid reset",
+                    "database_specific": {"severity": "MODERATE"},
+                    "affected": [{
+                        "package": {"ecosystem": "Go", "name": "golang.org/x/net"},
+                        "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "0.17.1"}]}],
+                    }],
+                }
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        # Set detail_cap=2 so the 3rd non-withdrawn/unique ID ('GO-2024-9999' is 4th unique ID) hits truncation -> MEDIUM
+        with mock.patch.object(packages, "_https_request", side_effect=fake_http):
+            trunc_count, errs = packages.check_osv_vulnerabilities(
+                self.ctx, recs, max_detail_fetches=3
+            )
+        self.assertEqual(errs, [])
+        self.assertEqual(len(batch_calls), 2)
+        self.assertEqual(trunc_count, 1)
+
+        by_name = {r["name"]: r for r in recs[:4]}
+        # Withdrawn advisory filtered out; CVE-2023-45803 retained with fixed=2.0.7 and HIGH severity
+        self.assertEqual(len(by_name["urllib3"]["vulns"]), 1)
+        v_u = by_name["urllib3"]["vulns"][0]
+        self.assertEqual(v_u["severity"], "high")
+        self.assertEqual(v_u["cves"], ["CVE-2023-45803"])
+        self.assertEqual(v_u["fixed_version"], "2.0.7")
+
+        # Unfetched detail beyond cap becomes MEDIUM (never silently dropped or downgraded to LOW)
+        v_std = by_name["stdlib"]["vulns"][0]
+        self.assertEqual(v_std["id"], "GO-2024-9999")
+        self.assertEqual(v_std["severity"], "medium")
+        self.assertTrue(v_std["unfetched_detail"])
+
+    def test_homebrew_and_registry_updates_and_findings_classification(self):
+        recs = [
+            packages._make_record("Homebrew", "openssl@3", "3.3.1", "homebrew-arm64", raw_version="3.3.1", tap="homebrew/core"),
+            packages._make_record("Homebrew", "old-disabled", "1.0.0", "homebrew-arm64", raw_version="1.0.0", tap="homebrew/core"),
+            packages._make_record("Homebrew", "old-deprecated", "2.0.0", "homebrew-arm64", raw_version="2.0.0", tap="homebrew/core"),
+            packages._make_record("Homebrew", "custom-tool", "0.5.0", "homebrew-arm64", raw_version="0.5.0", tap="acme/tap"),
+            packages._make_record("Homebrew Cask", "iterm2", "3.5.4", "homebrew-cask-arm64", raw_version="3.5.4", tap="homebrew/cask"),
+            packages._make_record("PyPI", "ruff", "0.7.0", "uv-tool", osv_ecosystem="PyPI"),
+            packages._make_record("npm", "@biomejs/biome", "1.8.0", "npm-global", osv_ecosystem="npm"),
+            packages._make_record("crates.io", "ripgrep", "14.1.0", "cargo", osv_ecosystem="crates.io"),
+            packages._make_record("Go", "github.com/BurntSushi/toml", "v1.3.2", "go-bin", osv_ecosystem="Go"),
+            packages._make_record("RubyGems", "bundler", "2.5.10", "rubygems", osv_ecosystem="RubyGems"),
+        ]
+
+        def fake_http(url, **kwargs):
+            if url == "https://formulae.brew.sh/api/formula.json":
+                return [
+                    {"name": "openssl@3", "versions": {"stable": "3.4.0"}, "revision": 1, "deprecated": False, "disabled": False},
+                    {"name": "old-disabled", "versions": {"stable": "1.0.0"}, "revision": 0, "disabled": True, "disable_reason": "unmaintained"},
+                    {"name": "old-deprecated", "versions": {"stable": "2.0.0"}, "revision": 0, "deprecated": True, "deprecation_reason": "upstream archived"},
+                ]
+            if url == "https://formulae.brew.sh/api/cask.json":
+                return [
+                    {"token": "iterm2", "version": "3.5.10", "deprecated": False, "disabled": False},
+                ]
+            if url == "https://pypi.org/pypi/ruff/json":
+                return {"info": {"version": "0.8.2"}}
+            if url == "https://registry.npmjs.org/%40biomejs%2Fbiome/latest":
+                return {"version": "1.9.4"}
+            if url == "https://crates.io/api/v1/crates/ripgrep":
+                return {"crate": {"max_stable_version": "14.1.1"}}
+            # Verify Go uppercase escaping: BurntSushi -> !burnt!sushi
+            if url == "https://proxy.golang.org/github.com/!burnt!sushi/toml/@latest":
+                return {"Version": "v1.4.0"}
+            if url == "https://rubygems.org/api/v1/gems/bundler.json":
+                return {"version": "2.5.23"}
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with mock.patch.object(packages, "_https_request", side_effect=fake_http):
+            errs = packages.check_all_updates(self.ctx, recs)
+        self.assertEqual(errs, [])
+
+        by_name = {r["name"]: r for r in recs}
+        self.assertTrue(by_name["openssl@3"]["update_available"])
+        self.assertEqual(by_name["openssl@3"]["latest_version"], "3.4.0_1")
+        self.assertEqual(by_name["old-disabled"]["lifecycle"], "disabled")
+        self.assertEqual(by_name["old-deprecated"]["lifecycle"], "deprecated")
+        self.assertEqual(by_name["custom-tool"]["status"], "unknown_tap")
+        self.assertEqual(by_name["iterm2"]["latest_version"], "3.5.10")
+        self.assertEqual(by_name["ruff"]["latest_version"], "0.8.2")
+        self.assertEqual(by_name["@biomejs/biome"]["latest_version"], "1.9.4")
+        self.assertEqual(by_name["ripgrep"]["latest_version"], "14.1.1")
+        self.assertEqual(by_name["github.com/BurntSushi/toml"]["latest_version"], "v1.4.0")
+        self.assertEqual(by_name["bundler"]["latest_version"], "2.5.23")
+
+        # Classification: regular updates do NOT enter main findings; disabled/deprecated/macOS security updates DO
+        macos_upds = [{"label": "macOS 15.2", "title": "macOS Sequoia 15.2", "version": "15.2", "recommended": True, "action": "restart"}]
+        findings = packages.build_package_findings(self.ctx, recs, macos_upds)
+        codes = {(f["code"], f["severity"]) for f in findings}
+        self.assertIn(("pkg_disabled", "medium"), codes)
+        self.assertIn(("pkg_deprecated", "low"), codes)
+        self.assertIn(("macos_update_available", "medium"), codes)
+        # Ensure pure outdated packages (ruff, ripgrep, openssl@3) are NOT in findings
+        finding_titles = " ".join(f["title"] for f in findings)
+        for clean_outdated in ("ruff", "ripgrep", "openssl@3"):
+            self.assertNotIn(clean_outdated, finding_titles)
+
+    def test_audit_packages_offline_and_strict_privacy_make_zero_http_calls(self):
+        fake_recs = [packages._make_record("PyPI", "pip", "24.0", "pip", osv_ecosystem="PyPI")]
+        with mock.patch.object(packages, "collect_all_local", return_value=(fake_recs, [], [])), \
+             mock.patch.object(packages, "_https_request", side_effect=AssertionError("Network forbidden!")):
+            res_off = packages.audit_packages(self.ctx, online=False, strict_privacy=False)
+            self.assertEqual(res_off["report"]["mode"], "offline")
+            self.assertIsNone(res_off["skipped_tier2"])
+            self.assertEqual(res_off["report"]["inventory"][0]["status"], "offline")
+
+            res_strict = packages.audit_packages(self.ctx, online=True, strict_privacy=True)
+            self.assertEqual(res_strict["report"]["mode"], "strict-privacy-offline")
+            self.assertEqual(res_strict["skipped_tier2"], "package_network_queries")
+
+    def test_http_errors_degrade_gracefully_into_errors_list(self):
+        fake_recs = [packages._make_record("PyPI", "requests", "2.31.0", "pip", osv_ecosystem="PyPI")]
+        with mock.patch.object(packages, "collect_all_local", return_value=(fake_recs, [], [])), \
+             mock.patch.object(packages, "_https_request", side_effect=urllib.error.URLError("timed out")):
+            res = packages.audit_packages(self.ctx, online=True, strict_privacy=False)
+        self.assertTrue(len(res["report"]["errors"]) >= 1)
+        self.assertEqual(res["report"]["stats"]["total_installed"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
