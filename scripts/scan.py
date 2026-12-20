@@ -2134,7 +2134,7 @@ def parse_lsof_listeners(out: str) -> list:
     return listeners
 
 
-def check_processes() -> dict:
+def check_processes(deep: bool = False) -> dict:
     findings: list = []
     lsof_fut = IO_POOL.submit(run_cmd, ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"], 10)
     rc, out, _ = run_cmd(["ps", "-axww", "-o", "pid=,ppid=,uid=,comm="], timeout=15)
@@ -2180,7 +2180,7 @@ def check_processes() -> dict:
                                args=redact(args_map.get(pids[0], ""))[:300] if args_map else None)
             return None
         rp = os.path.realpath(exe)
-        if exe.startswith(("/Applications/", "/System/Applications/", HOME_S + "/Applications/")) and not loc:
+        if not deep and exe.startswith(("/Applications/", "/System/Applications/", HOME_S + "/Applications/")) and not loc:
             light = inspect_codesign(exe, True)
             if sig_class(light) in TRUSTED_SIG:
                 return None
@@ -2258,7 +2258,8 @@ def check_processes() -> dict:
                                         path=exe, pid=pid, addr=li["addr"], exposed=li["exposed"]))
             continue
         rp = os.path.realpath(exe)
-        cs = inspect_codesign(rp, light=exe.startswith(("/Applications/", "/System/Applications/", HOME_S + "/Applications/")) and not loc)
+        use_light = (not deep) and exe.startswith(("/Applications/", "/System/Applications/", HOME_S + "/Applications/")) and not loc
+        cs = inspect_codesign(rp, light=use_light)
         cls = sig_class(cs)
         if cls in TRUSTED_SIG and loc not in HIGH_RISK_LOCATIONS:
             continue
@@ -3296,7 +3297,8 @@ def render_text(report: dict, verbose: bool = False) -> str:
     cnt = {s: sum(1 for f in findings if f["severity"] == s) for s in (HIGH, MEDIUM, LOW)}
     L.append(f"# macOS Read-Only Security Scan v{VERSION} ({meta['scan_time']}, {meta['duration_s']}s)")
     L.append(f"Host: {meta['hostname']} | User: {meta['user']} | macOS {b['macos']} ({b['arch']}) | "
-             f"Mode: {'strict-privacy' if meta['strict_privacy'] else 'standard'}")
+             f"Mode: {'strict-privacy' if meta['strict_privacy'] else 'standard'}"
+             + (" + deep" if meta.get("deep") else ""))
     L.append("")
     L.append("## Summary")
     L.append(f"- Findings: HIGH {cnt[HIGH]} | MEDIUM {cnt[MEDIUM]} | LOW {cnt[LOW]}")
@@ -3450,7 +3452,7 @@ def build_report(args: argparse.Namespace) -> dict:
             "baseline": ex.submit(_run_check, check_baseline),
             "persistence": ex.submit(_run_check, check_persistence, since_epoch),
             "implants": ex.submit(_run_check, check_implants),
-            "processes": ex.submit(_run_check, check_processes),
+            "processes": ex.submit(_run_check, check_processes, bool(getattr(args, "deep", False))),
             "toolchain": ex.submit(_run_check, check_toolchain),
         }
         res = {k: f.result() for k, f in futs.items()}
@@ -3501,7 +3503,7 @@ def build_report(args: argparse.Namespace) -> dict:
         "meta": {
             "version": VERSION, "scan_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "duration_s": round(time.time() - t0, 1), "hostname": platform.node() or "unknown",
-            "user": TARGET_USER, "strict_privacy": STRICT_PRIVACY,
+            "user": TARGET_USER, "strict_privacy": STRICT_PRIVACY, "deep": bool(getattr(args, "deep", False)),
             "since_days": args.since_days, "skipped_tier2": sorted(_SKIPPED_TIER2),
             "blocked_sensitive_reads": len(_BLOCKED_READS),
         },
@@ -3529,6 +3531,8 @@ def main(argv: Any = None) -> int:
     parser.add_argument("--strict-privacy", action="store_true",
                         help="Skip every file/output that could incidentally contain a secret (shell rc/history, "
                              "agent & git configs, script previews, process args). Metadata + signatures only.")
+    parser.add_argument("--deep", action="store_true",
+                        help="Run full strict codesign verification on running /Applications processes (slower, detects tampered app bundles).")
     parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format (default text).")
     parser.add_argument("--verbose", action="store_true", help="Include full inventories and all LOW findings.")
     args = parser.parse_args(argv)

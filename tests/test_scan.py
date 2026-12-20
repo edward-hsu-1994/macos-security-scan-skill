@@ -566,6 +566,36 @@ class TestProcesses(unittest.TestCase):
         self.assertEqual(findings[0]["code"], "launchctl_unbacked_running_job")
         self.assertEqual(findings[0]["severity"], scan.HIGH)
 
+    def test_deep_mode_runs_strict_codesign_on_applications(self):
+        fake_app_exe = "/Applications/Tampered.app/Contents/MacOS/Tampered"
+        ps_comm = f"77777 1 501 {fake_app_exe}\n"
+
+        def fake_run(cmd, timeout=15):
+            if cmd[0] == "lsof":
+                return 0, "", ""
+            if "comm=" in " ".join(cmd):
+                return 0, ps_comm, ""
+            return 0, "", ""
+
+        def fake_cs(path, light=False):
+            if light:
+                return {"signed": True, "valid": None, "adhoc": False,
+                        "authorities": ["Developer ID Application: Example (ABC1234567)"], "error": None}
+            return {"signed": True, "valid": False, "adhoc": False,
+                    "authorities": ["Developer ID Application: Example (ABC1234567)"],
+                    "error": "code object is modified"}
+
+        with mock.patch.object(scan, "run_cmd", side_effect=fake_run), \
+                mock.patch("os.path.exists", return_value=True), \
+                mock.patch("os.path.realpath", side_effect=lambda p: p), \
+                mock.patch.object(scan, "inspect_codesign", side_effect=fake_cs):
+            fast = scan.check_processes(deep=False)
+            deep = scan.check_processes(deep=True)
+        self.assertEqual([f for f in fast["findings"] if f.get("path") == fake_app_exe], [])
+        deep_hits = [f for f in deep["findings"] if f.get("path") == fake_app_exe]
+        self.assertEqual(len(deep_hits), 1)
+        self.assertEqual(deep_hits[0]["code"], "process_unsigned_or_invalid")
+
 
 class TestToolchain(unittest.TestCase):
     def test_path_entries(self):
