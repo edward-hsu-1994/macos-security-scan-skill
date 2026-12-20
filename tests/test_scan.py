@@ -119,13 +119,14 @@ class TestPrivacyGuard(unittest.TestCase):
 
 
 class TestSourceAudit(unittest.TestCase):
-    """Every file read must go through the guard functions."""
+    """Every file read must go through the guard functions, and network boundaries are AST-enforced."""
 
     ALLOWED = {"safe_read_head", "safe_read_text", "safe_load_plist", "safe_sha256", "safe_query_sqlite"}
     FORBIDDEN_ATTRS = {"read_text", "read_bytes", "open_text", "load"}
+    PACKAGES_PATH = ROOT / "scripts" / "packages.py"
 
-    def test_only_guard_functions_open_files(self):
-        tree = ast.parse(SCAN_PATH.read_text())
+    def _audit_file_opens(self, path: Path, allowed_funcs: set) -> list:
+        tree = ast.parse(path.read_text())
         violations = []
 
         def visit(node, func_stack):
@@ -138,8 +139,12 @@ class TestSourceAudit(unittest.TestCase):
                     name = "open"
                 elif isinstance(fn, ast.Attribute):
                     mod = fn.value.id if isinstance(fn.value, ast.Name) else None
-                    if fn.attr in ("read_text", "read_bytes", "open"):
+                    if fn.attr in ("read_text", "read_bytes"):
                         name = f"{mod}.{fn.attr}" if mod else fn.attr
+                    elif fn.attr == "open":
+                        # Allow urllib OpenerDirector.open ONLY inside _https_request in packages.py
+                        if not (path == self.PACKAGES_PATH and "_https_request" in func_stack):
+                            name = f"{mod}.{fn.attr}" if mod else fn.attr
                     if fn.attr == "connect" and mod == "sqlite3":
                         name = "sqlite3.connect"
                     if fn.attr == "load" and mod == "plistlib":
@@ -148,19 +153,72 @@ class TestSourceAudit(unittest.TestCase):
                         name = "zipfile.ZipFile"
                     if fn.attr in ("read_file", "readfp"):
                         name = fn.attr
-                if name and not (set(func_stack) & self.ALLOWED):
-                    violations.append(f"{name} at line {node.lineno} in {func_stack[-1] if func_stack else '<module>'}")
+                if name and not (set(func_stack) & allowed_funcs):
+                    violations.append(f"{path.name}: {name} at line {node.lineno} in {func_stack[-1] if func_stack else '<module>'}")
             for child in ast.iter_child_nodes(node):
                 visit(child, func_stack)
 
         visit(tree, [])
-        self.assertEqual(violations, [], "Unguarded file access:\n" + "\n".join(violations))
+        return violations
 
-    def test_no_secret_dumping_commands(self):
-        src = SCAN_PATH.read_text()
-        for bad in ('"printenv"', '["env"', '"find-generic-password", "-w"', '"find-internet-password", "-w"',
-                    '"dump-keychain"]', '"sfltool"', '["defaults", "read"', '"eww"', '"-E"'):
-            self.assertNotIn(bad, src)
+    def test_only_guard_functions_open_files(self):
+        self.assertEqual(self._audit_file_opens(SCAN_PATH, self.ALLOWED), [])
+        self.assertTrue(self.PACKAGES_PATH.is_file(), "scripts/packages.py must exist")
+        self.assertEqual(self._audit_file_opens(self.PACKAGES_PATH, set()), [])
+
+    def test_scan_py_has_zero_network_imports(self):
+        """Default scan.py must stay 100% offline with zero network client imports."""
+        tree = ast.parse(SCAN_PATH.read_text())
+        forbidden = {"http", "socket", "ssl", "urllib.request", "urllib.error"}
+        violations = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in forbidden or alias.name.startswith(("http.", "urllib.request")):
+                        violations.append(f"import {alias.name} at line {node.lineno}")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod in forbidden or mod.startswith(("http.", "urllib.request")):
+                    violations.append(f"from {mod} import ... at line {node.lineno}")
+                if mod == "urllib":
+                    for alias in node.names:
+                        if alias.name in ("request", "error"):
+                            violations.append(f"from urllib import {alias.name} at line {node.lineno}")
+        self.assertEqual(violations, [], "Forbidden network imports in scan.py:\n" + "\n".join(violations))
+
+    def test_packages_py_confines_network_calls_to_https_request(self):
+        """All outbound requests in packages.py must go through _https_request (enforcing host allowlist)."""
+        self.assertTrue(self.PACKAGES_PATH.is_file(), "scripts/packages.py must exist")
+        tree = ast.parse(self.PACKAGES_PATH.read_text())
+        violations = []
+
+        def visit(node, func_stack):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                func_stack = func_stack + [node.name]
+            if isinstance(node, ast.Call):
+                fn = node.func
+                call_name = None
+                if isinstance(fn, ast.Name) and fn.id in ("urlopen", "urlretrieve"):
+                    call_name = fn.id
+                elif isinstance(fn, ast.Attribute) and fn.attr in ("urlopen", "urlretrieve", "HTTPSConnection", "HTTPConnection"):
+                    call_name = fn.attr
+                if call_name and "_https_request" not in func_stack:
+                    violations.append(f"{call_name} at line {node.lineno} in {func_stack[-1] if func_stack else '<module>'}")
+            for child in ast.iter_child_nodes(node):
+                visit(child, func_stack)
+
+        visit(tree, [])
+        self.assertEqual(violations, [], "Unconfined network calls in packages.py:\n" + "\n".join(violations))
+
+    def test_no_secret_dumping_or_mutating_commands(self):
+        for p in (SCAN_PATH, self.PACKAGES_PATH):
+            self.assertTrue(p.is_file(), f"{p} must exist")
+            src = p.read_text()
+            for bad in ('"printenv"', '["env"', '"find-generic-password", "-w"', '"find-internet-password", "-w"',
+                        '"dump-keychain"]', '"sfltool"', '["defaults", "read"', '"eww"', '"-E"',
+                        '["brew", "update"', '["brew", "upgrade"', '["port", "selfupdate"',
+                        '["pip", "install"', '["npm", "install"', '["npm", "update"'):
+                self.assertNotIn(bad, src, f"{p.name} contains {bad}")
 
 
 class TestRedaction(unittest.TestCase):
