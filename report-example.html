@@ -203,6 +203,74 @@
     text-decoration: none;
   }
   a:hover { text-decoration: underline; }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pill {
+    cursor: pointer;
+    border: 1px solid var(--border, #e5e7eb);
+    background: var(--background, #ffffff);
+    color: var(--muted-foreground, #4b5563);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: inherit;
+  }
+  .pill[aria-pressed="true"] {
+    background: var(--foreground, #171717);
+    color: var(--background, #ffffff);
+    border-color: var(--foreground, #171717);
+  }
+  .search {
+    border: 1px solid var(--border, #e5e7eb);
+    background: var(--background, #ffffff);
+    color: var(--foreground, #171717);
+    border-radius: var(--radius, 8px);
+    padding: 4px 10px;
+    font-size: 12.5px;
+    min-width: 200px;
+    font-family: inherit;
+  }
+  .path-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+  }
+  .copy-btn {
+    cursor: pointer;
+    border: 1px solid var(--border, #e5e7eb);
+    background: var(--muted, #f3f4f6);
+    color: var(--muted-foreground, #4b5563);
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 11px;
+    font-family: inherit;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+  .copy-btn:hover {
+    color: var(--foreground, #171717);
+    border-color: var(--foreground, #171717);
+  }
+  .empty-note {
+    display: none;
+    font-size: 12.5px;
+    color: var(--muted-foreground, #6b7280);
+    padding: 8px 2px;
+  }
+  .hidden { display: none !important; }
 </style>
 </head>
 <body>
@@ -271,14 +339,26 @@
     </table>
   </div>
 
-  <div class="section">
-    <h2>2. Medium-Priority Findings (3 — Assessed as Benign / User History)</h2>
+  <div class="section" id="findings-section">
+    <h2>2. Findings (Filterable — Assessed as Benign / User History)</h2>
+    <div class="toolbar">
+      <div class="pills" role="group" aria-label="Filter findings by severity">
+        <button class="pill" type="button" data-sev="all" aria-pressed="true">All (9)</button>
+        <button class="pill" type="button" data-sev="high" aria-pressed="false">HIGH (0)</button>
+        <button class="pill" type="button" data-sev="medium" aria-pressed="false">MEDIUM (3)</button>
+        <button class="pill" type="button" data-sev="low" aria-pressed="false">LOW (6)</button>
+      </div>
+      <input class="search" id="finding-search" type="search" placeholder="Filter by path, signer, or keyword…" aria-label="Filter findings">
+    </div>
 
-    <div class="finding">
+    <div class="finding" data-sev="medium">
       <div class="finding-head">
         <span class="badge badge-med">MEDIUM</span>
         <span class="finding-title">Third-party security app fails strict sealed-resource verification</span>
-        <a class="mono" href="file:///Library/LaunchAgents/com.vendor.security.agent.plist">com.vendor.security.agent.plist</a>
+        <span class="path-chip">
+          <a class="mono" href="file:///Library/LaunchAgents/com.vendor.security.agent.plist">com.vendor.security.agent.plist</a>
+          <button class="copy-btn" type="button" data-copy="/Library/LaunchAgents/com.vendor.security.agent.plist">Copy path</button>
+        </span>
       </div>
       <div class="finding-grid">
         <div class="finding-k">Timestamp</div>
@@ -290,23 +370,24 @@
       </div>
     </div>
 
-    <div class="finding">
+    <div class="finding" data-sev="medium">
       <div class="finding-head">
         <span class="badge badge-med">MEDIUM</span>
-        <span class="finding-title">Homebrew Python ad-hoc signature warning</span>
-        <a class="mono" href="file:///opt/homebrew/Cellar/python@3.13/3.13.x/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python">Python (3.13.x)</a>
+        <span class="finding-title">System-wide browser External Extension installed outside store</span>
+        <span class="path-chip">
+          <a class="mono" href="file:///Library/Application%20Support/Google/Chrome/External%20Extensions/exampleextensionid.json">exampleextensionid.json</a>
+          <button class="copy-btn" type="button" data-copy="/Library/Application Support/Google/Chrome/External Extensions/exampleextensionid.json">Copy path</button>
+        </span>
       </div>
       <div class="finding-grid">
-        <div class="finding-k">Timestamp</div>
-        <div class="finding-v mono">PID 8420 started 2026-01-15 10:25:10</div>
         <div class="finding-k">Evidence</div>
-        <div class="finding-v mono">Parent: cli-tool (4102) · Signer: adhoc · Homebrew INSTALL_RECEIPT.json present · Error: code has no resources but signature indicates they must be present</div>
+        <div class="finding-v mono">update_url: https://clients2.google.com/service/update2/crx (vendor security toolbar installed under /Library/Application Support)</div>
         <div class="finding-k">Assessment</div>
-        <div class="finding-v"><strong>Benign false positive.</strong> Managed Apple Silicon Homebrew Python keg (<span class="mono">INSTALL_RECEIPT.json</span> verified), launched by a local developer tool.</div>
+        <div class="finding-v"><strong>Likely benign vendor extension.</strong> Matches installed Example Security suite and points to the official Chrome Web Store update endpoint. Verify it is expected.</div>
       </div>
     </div>
 
-    <div class="finding">
+    <div class="finding" data-sev="medium">
       <div class="finding-head">
         <span class="badge badge-med">MEDIUM</span>
         <span class="finding-title">Shell history: Gatekeeper quarantine bypass</span>
@@ -321,24 +402,23 @@
         <div class="finding-v"><strong>Historical user action.</strong> Manual Gatekeeper quarantine removal for an unsigned/open-source app. No matching recent (14-day) downloads or persistence items found.</div>
       </div>
     </div>
-  </div>
 
-  <div class="section">
-    <details>
-      <summary>3. Low-Priority &amp; Hygiene Notes (6 — click to expand)</summary>
+    <details id="low-details" style="margin-top:12px">
+      <summary>Low-Priority &amp; Hygiene Notes (6 — click to expand)</summary>
       <ul class="low-list">
-        <li class="low-item"><span class="badge badge-low">LOW</span> <strong class="mono">.ses</strong> — <a class="mono" href="file:///private/var/tmp/.ses">/private/var/tmp/.ses</a> (51B, root:wheel 0644, 2026-01-02 08:00:00). Metadata only; no shell commands or downloads within ±15m. Common session marker file.</li>
-        <li class="low-item"><span class="badge badge-low">LOW</span> <strong>App bundle in staging folder</strong> — <a class="mono" href="file:///private/tmp/build-out/DemoApp.app">/private/tmp/build-out/DemoApp.app</a> (2026-01-10 16:40:00). Valid Developer ID + notarization (stapled): <span class="mono">com.example.demoapp / Example Developer (TEAMID0002)</span>, likely a local build artifact.</li>
-        <li class="low-item"><span class="badge badge-low">LOW</span> <strong>LaunchDaemon wrapper script</strong> — <a class="mono" href="file:///Library/LaunchDaemons/com.example.vpn.plist">com.example.vpn.plist</a> (2024-05-12). Unsigned <span class="mono">launch.sh</span> only execs a validly signed binary (<span class="mono">Example VPN Inc. (TEAMID0003)</span>); benign vendor pattern.</li>
-        <li class="low-item"><span class="badge badge-low">LOW</span> <strong>Plaintext secret in shell startup</strong> — <a class="mono" href="file:///Users/demo_user/.zshrc">/Users/demo_user/.zshrc:14</a> exports <span class="mono">EXAMPLE_API_KEY</span> (value not read or printed). Consider moving it to macOS Keychain or a secret manager.</li>
-        <li class="low-item"><span class="badge badge-low">LOW</span> <strong>Self-updating vendor apps</strong> — <span class="mono">ExampleLauncher</span> / <span class="mono">Helper</span> retain valid Developer ID signatures despite modified sealed resources after auto-updates.</li>
-        <li class="low-item"><span class="badge badge-low">LOW</span> <strong>Unexpanded PATH entry</strong> — <span class="mono">~/.local/bin</span> (position 12). Unexpanded <span class="mono">~</span> resolves relative to cwd; prefer <span class="mono">$HOME/.local/bin</span>.</li>
+        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong class="mono">.ses</strong> — <span class="path-chip"><a class="mono" href="file:///private/var/tmp/.ses">/private/var/tmp/.ses</a> <button class="copy-btn" type="button" data-copy="/private/var/tmp/.ses">Copy path</button></span> (51B, root:wheel 0644, 2026-01-02 08:00:00). Metadata only; no shell commands or downloads within ±15m. Common session marker file.</li>
+        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>App bundle in staging folder</strong> — <span class="path-chip"><a class="mono" href="file:///private/tmp/build-out/DemoApp.app">/private/tmp/build-out/DemoApp.app</a> <button class="copy-btn" type="button" data-copy="/private/tmp/build-out/DemoApp.app">Copy path</button></span> (2026-01-10 16:40:00). Valid Developer ID + notarization (stapled): <span class="mono">com.example.demoapp / Example Developer (TEAMID0002)</span>, likely a local build artifact.</li>
+        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>LaunchDaemon wrapper script</strong> — <span class="path-chip"><a class="mono" href="file:///Library/LaunchDaemons/com.example.vpn.plist">com.example.vpn.plist</a> <button class="copy-btn" type="button" data-copy="/Library/LaunchDaemons/com.example.vpn.plist">Copy path</button></span> (2024-05-12). Unsigned <span class="mono">launch.sh</span> only execs a validly signed binary (<span class="mono">Example VPN Inc. (TEAMID0003)</span>); benign vendor pattern.</li>
+        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>Plaintext secret in shell startup</strong> — <span class="path-chip"><a class="mono" href="file:///Users/demo_user/.zshrc">/Users/demo_user/.zshrc:14</a> <button class="copy-btn" type="button" data-copy="/Users/demo_user/.zshrc">Copy path</button></span> exports <span class="mono">EXAMPLE_API_KEY</span> (value not read or printed). Consider moving it to macOS Keychain or a secret manager.</li>
+        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>Self-updating vendor apps</strong> — <span class="mono">ExampleLauncher</span> / <span class="mono">Helper</span> retain valid Developer ID signatures despite modified sealed resources after auto-updates.</li>
+        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>Unexpanded PATH entry</strong> — <span class="mono">~/.local/bin</span> (position 12). Unexpanded <span class="mono">~</span> resolves relative to cwd; prefer <span class="mono">$HOME/.local/bin</span>.</li>
       </ul>
     </details>
+    <p class="empty-note" id="empty-note">No findings match the current filter.</p>
   </div>
 
   <div class="section">
-    <h2>4. Timeline &amp; Recent Context (Last 14 Days)</h2>
+    <h2>3. Timeline &amp; Recent Context (Last 14 Days)</h2>
     <table>
       <tbody>
         <tr><td style="width:28%"><strong>Suspected Compromise Time</strong></td><td>None identified</td></tr>
@@ -350,5 +430,73 @@
     </table>
   </div>
 </div>
+<script>
+(() => {
+  const pills = Array.from(document.querySelectorAll('.pill[data-sev]'));
+  const search = document.getElementById('finding-search');
+  const cards = Array.from(document.querySelectorAll('.finding[data-sev]'));
+  const lowItems = Array.from(document.querySelectorAll('.low-item[data-sev]'));
+  const lowDetails = document.getElementById('low-details');
+  const emptyNote = document.getElementById('empty-note');
+  let activeSev = 'all';
+
+  function applyFilter() {
+    const q = (search.value || '').trim().toLowerCase();
+    let visible = 0;
+    for (const el of cards) {
+      const ok = (activeSev === 'all' || el.dataset.sev === activeSev) && (!q || el.textContent.toLowerCase().includes(q));
+      el.classList.toggle('hidden', !ok);
+      if (ok) visible++;
+    }
+    let lowVisible = 0;
+    for (const el of lowItems) {
+      const ok = (activeSev === 'all' || activeSev === 'low') && (!q || el.textContent.toLowerCase().includes(q));
+      el.classList.toggle('hidden', !ok);
+      if (ok) lowVisible++;
+    }
+    lowDetails.classList.toggle('hidden', lowVisible === 0);
+    if ((activeSev === 'low' || q) && lowVisible > 0) lowDetails.open = true;
+    visible += lowVisible;
+    emptyNote.style.display = visible === 0 ? 'block' : 'none';
+  }
+
+  for (const p of pills) {
+    p.addEventListener('click', () => {
+      activeSev = p.dataset.sev;
+      for (const b of pills) b.setAttribute('aria-pressed', String(b === p));
+      applyFilter();
+    });
+  }
+  search.addEventListener('input', applyFilter);
+
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.copy-btn[data-copy]');
+    if (!btn) return;
+    const text = btn.dataset.copy;
+    const done = () => {
+      const orig = btn.textContent;
+      btn.textContent = 'Copied';
+      setTimeout(() => { btn.textContent = orig; }, 1200);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+    } else {
+      fallbackCopy(text, done);
+    }
+  });
+
+  function fallbackCopy(text, cb) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (_) {}
+    document.body.removeChild(ta);
+    cb();
+  }
+})();
+</script>
 </body>
 </html>
