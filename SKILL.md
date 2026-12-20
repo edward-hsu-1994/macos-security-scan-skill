@@ -120,40 +120,53 @@ done)
 ```
 
 *(If the user requests maximum privacy with zero parsing of shell history, rc
-files, process arguments, git config, or AI configs, append `--strict-privacy`.)*
+files, process arguments, git config, AI configs, or `QuarantineEventsV2`
+download history, append `--strict-privacy`.)*
 
 What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
-- **0. Baseline & Coverage**: SIP, Gatekeeper, FileVault, Application Firewall,
-  XProtect version (with legacy path fallback), Full Disk Access detection,
-  auto-login (`kcpassword` existence only), and `/Library/Managed Preferences`
-  forced browser policies.
+- **0. Baseline, Network & Coverage**: SIP, Gatekeeper, FileVault, Application
+  Firewall, XProtect version (with legacy path fallback), Full Disk Access
+  detection, auto-login (`kcpassword` existence only), `/Library/Managed
+  Preferences` forced browser policies, `/etc/hosts` domain hijacks, active
+  system proxies (`scutil --proxy`), custom Admin Trust Settings Root CAs
+  (`security dump-trust-settings -d`), and active System/Network Extensions
+  (`systemextensionsctl list`).
 - **1. Persistence**: `/Library/LaunchDaemons`, `/Library/LaunchAgents`,
   `~/Library/LaunchAgents` (hidden plists, writable root services, `DYLD_*`
-  injection, `ProgramArguments`, Apple impersonation, script `exec` chain
+  injection, `ProgramArguments`, wrapper launchers like `open`/`nohup`/`arch`,
+  shebangless interpreter scripts, Apple impersonation, script `exec` chain
   verification, `gui/<uid>` + headless SSH `user/<uid>` `launchctl` summary),
-  app-bundled services & LoginItems (`/Applications`, `/Applications/Setapp`,
-  `~/Applications`), `PrivilegedHelperTools`, LoginHook/LogoutHook,
-  StartupItems, `crontab` (`SUDO_USER`-aware), and user/system shell startup
-  files + sourced scripts.
+  app-bundled `SMAppService` binaries & LoginItems (`/Applications`,
+  `/Applications/Setapp`, `~/Applications`), `PrivilegedHelperTools`,
+  `SecurityAgentPlugins`, system-wide browser External Extensions,
+  LoginHook/LogoutHook, StartupItems, `crontab` (`SUDO_USER`-aware), and
+  user/system shell startup files (`$ZDOTDIR`, Fish `conf.d`, and conditional
+  sourced scripts).
 - **2. Implants & Staging Areas**: Known stealer filenames (`.mainhelper`,
   `.agent`, `.helper`, `.pass`, `.username`, etc. — metadata only), hidden
-  executables & risky symlinks in `~`, loose executables in `~/Library` and
-  `~/Library/Application Support`, and depth-3 scan of `/private/tmp`,
-  `/private/var/tmp`, and `/Users/Shared` for binaries, scripts, `.app` bundles,
-  and staged browser/keychain/wallet copies (`Login Data`, `Cookies`, `key4.db`,
+  executables & risky symlinks in `~`, loose executables and hidden
+  subdirectories in `~/Library` and `~/Library/Application Support`, and deep
+  scans of `/private/tmp`, `/private/var/tmp`, `/Users/Shared`, and per-user
+  `$TMPDIR` for binaries, scripts, `.app` bundles, and staged
+  browser/keychain/wallet copies (`Login Data`, `Cookies`, `key4.db`,
   `login.keychain-db`, `wallet.dat` — detected by name without opening).
 - **3. Running Processes**: Live executables running from temp folders,
   `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden directories without
-  trusted signatures, plus active `osascript` password dialogs, `dscl -authonly`,
-  `curl` archive uploads, and keychain dumps.
+  trusted signatures (including executables unlinked/deleted from disk while
+  running), plus active `osascript` password dialogs or Apple Notes/shell
+  exfiltration, `dscl -authonly`, `curl` archive/stdin uploads, reverse shells,
+  and keychain dumps.
 - **4. Developer Toolchain & AI Agents**: Timestamped `zsh` / `bash` / `fish`
-  history, `$PATH` hygiene & shadowing of protected commands (`sudo`, `ssh`,
-  `security`, `osascript`, etc.), `codesign` + notarization verification across
+  history, `$PATH` & `/etc/paths.d/*` hygiene and shadowing of protected
+  commands (`sudo`, `ssh`, `security`, `osascript`, etc. — including inactive
+  interactive-shell bin dirs), `codesign` + notarization verification across
   Apple Silicon & Intel Homebrew (`INSTALL_RECEIPT.json`), MacPorts, Conda, Nix,
   `uv`, `cargo`, `go` (accounting for unsigned `x86_64` vs. ad-hoc `arm64`
-  builds) + unmanaged script wrapper detection, CLT-safe Git config/hook audit,
-  and Claude / Codex / Cursor / Gemini / Antigravity / VS Code hooks & MCP
-  configs.
+  builds) + unmanaged script wrapper detection, Python `site-packages/*.pth`
+  startup code execution audit, CLT-safe Git config/hook audit, and Claude /
+  Codex / Cursor / Gemini / Antigravity / Zed / Continue / VS Code hooks & MCP
+  configs (including interpreter-run hook scripts, local Mach-O binaries,
+  plaintext remote `http://` MCP URLs, and unpinned `npx`/`uvx` packages).
 - **5. Timeline & QuarantineEventsV2**: Recent (14-day) persistence & installer
   download context, plus automatic `±30m` filesystem + shell history +
   `QuarantineEventsV2` timeline around any `HIGH` finding with a timestamp

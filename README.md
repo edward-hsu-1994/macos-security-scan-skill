@@ -29,12 +29,12 @@ Most steps in a macOS security triage are deterministic. Running them in a paral
 
 All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-audited test (`TestSourceAudit`) to go exclusively through five guarded readers:
 
-1. **Tier 1 — Credential Stores (Never Opened, Symlink-Aware)**
-   `is_sensitive_path()` resolves symlinks first and blocks `open()` on SSH, AWS, GPG, kube, Docker, Azure, gcloud, GitHub CLI, 1Password/op, cloud CLIs (`doctl`, `fly`, `wrangler`, `vercel`, `netlify`, `supabase`, `stripe`, `ngrok`, `rclone`), keychains, cookies, Safari/Chrome/Brave/Edge/Arc/Firefox profiles, password managers, crypto wallets, `.env*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.boto`, `.s3cfg`, `auth.json`, `*credentials*`, `*secret*`, `.pass`, `.username`, `*.pem`, `*.key`, `*.p12`, `*.kdbx`, and `/etc/kcpassword`. Only `lstat` metadata is inspected.
+1. **Tier 1 — Credential Stores (Never Opened, Symlink- & APFS-Case-Aware)**
+   `is_sensitive_path()` resolves symlinks first, normalizes case for case-insensitive APFS, and blocks `open()` on SSH, AWS, GPG, kube, Docker, Azure, gcloud, GitHub CLI, 1Password/op, cloud CLIs (`doctl`, `fly`, `wrangler`, `vercel`, `netlify`, `supabase`, `stripe`, `ngrok`, `rclone`), keychains, cookies, Safari/Chrome/Brave/Edge/Arc/Firefox profiles, password managers, crypto wallets, `.env*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.boto`, `.s3cfg`, `auth.json`, `*credentials*`, `*secret*`, `.pass`, `.username`, `*.pem`, `*.key`, `*.p12`, `*.kdbx`, and `/etc/kcpassword`. Only `lstat` metadata is inspected.
 2. **Tier 2 — Mixed Configs (In-Memory Structural Parse + Redaction)**
    Files that may incidentally contain secrets (shell rc files, shell history, LaunchD plists/scripts, Git config, AI agent / MCP configs, process arguments) only emit allowlisted structural fields (`EnvironmentVariables` keys only, MCP `command`/`args`/sanitized `url` without `env` or `headers`, variable names only for plaintext rc exports). Free text passes through multi-layer `redact()` scrubbing (known token prefixes, `KEY=VALUE`, CLI flags, positional password commands like `dscl -authonly` / `security -w` / `curl -u`, URL userinfo & query tokens, and high-entropy token scrubbing).
 3. **`--strict-privacy` Mode**
-   Skips all Tier-2 text reads and process arguments entirely, running purely on filesystem metadata, code signatures, and binary magic bytes.
+   Skips all Tier-2 text reads, process arguments, and `QuarantineEventsV2` download history entirely, running purely on filesystem metadata, code signatures, and binary magic bytes.
 4. **No Secret-Dumping Subprocesses or Prompts**
    Never runs `env`, `printenv`, `security find-*`, `sfltool`, or broad `defaults read`, and binds `stdin=/dev/null` on every subprocess.
 
@@ -50,11 +50,11 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-
 
 | Check | What Is Audited |
 | :--- | :--- |
-| **0. Baseline & Coverage** | SIP, Gatekeeper, FileVault, Application Firewall, XProtect version, Full Disk Access detection, auto-login (`kcpassword` existence), `/Library/Managed Preferences` forced browser policies (extensions / proxy / search-engine hijacks) |
-| **1. Persistence** | LaunchDaemons & LaunchAgents (hidden plists, user-writable root services, `DYLD_*` injection, `ProgramArguments`, Apple impersonation, script `exec` target verification, safe `launchctl` state), app-bundled `SMAppService` plists & LoginItems, `PrivilegedHelperTools`, LoginHook/LogoutHook, StartupItems, `crontab`, user/system shell rc files + sourced files (`alias` hijacks, `DYLD_*`, background hidden payloads) |
-| **2. Implants & Staging** | Known stealer dotfiles in `~` (metadata only), hidden executables & risky symlinks in `~`, loose executables in `~/Library` & `~/Library/Application Support`, depth-3 scan of `/private/tmp`, `/private/var/tmp`, `/Users/Shared` for binaries, scripts, `.app` bundles, and copied browser/keychain/wallet data (`Login Data`, `Cookies`, `key4.db`, `wallet.dat`) |
-| **3. Running Processes** | Processes running from temp dirs, `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden paths without trusted signatures; live `osascript` password dialogs, `dscl -authonly`, `curl` archive uploads, keychain dumps |
-| **4. Toolchain & AI Agents** | Timestamped `zsh` / `bash` / `fish` history (ClickFix `pbpaste \| sh`, `base64 -d \| sh`, reverse shells, quarantine bypasses, `curl \| sh`), `$PATH` hygiene & shadowing of protected commands (`sudo`, `ssh`, `security`, etc.), dev tool `codesign` + notarization + Homebrew `INSTALL_RECEIPT.json` verification + unmanaged script wrapper detection, Git global hooks / `fsmonitor` / credential helpers, Claude / Codex / Cursor / Gemini / Antigravity / VS Code hooks & MCP configs |
+| **0. Baseline, Network & Coverage** | SIP, Gatekeeper, FileVault, Application Firewall, XProtect version, Full Disk Access detection, auto-login (`kcpassword` existence), `/Library/Managed Preferences` forced browser policies, `/etc/hosts` domain hijacks, active system proxies (`scutil --proxy`), custom Admin Trust Settings Root CAs, active System/Network Extensions |
+| **1. Persistence** | LaunchDaemons & LaunchAgents (hidden plists, user-writable root services, `DYLD_*` injection, `ProgramArguments`, wrapper launchers like `open`/`nohup`/`arch`, shebangless interpreter scripts, Apple impersonation, script `exec` target verification, safe `launchctl` state), app-bundled `SMAppService` binary signatures & LoginItems, `PrivilegedHelperTools`, `SecurityAgentPlugins`, system-wide browser External Extensions, LoginHook/LogoutHook, StartupItems, `crontab`, user/system shell rc files (`$ZDOTDIR`, Fish `conf.d`, conditional `source`) |
+| **2. Implants & Staging** | Known stealer dotfiles in `~` (metadata only), hidden executables & risky symlinks in `~`, loose executables & hidden subdirectories in `~/Library` & `~/Library/Application Support`, deep scan of `/private/tmp`, `/private/var/tmp`, `/Users/Shared`, and per-user `$TMPDIR` for binaries, scripts, `.app` bundles, and copied browser/keychain/wallet data (`Login Data`, `Cookies`, `key4.db`, `wallet.dat`) |
+| **3. Running Processes** | Processes running from temp dirs, `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden paths without trusted signatures (including executables deleted from disk while running); live `osascript` password dialogs or Apple Notes/shell exfil, `dscl -authonly`, `curl` archive/stdin uploads, reverse shells, keychain dumps |
+| **4. Toolchain & AI Agents** | Timestamped `zsh` / `bash` / `fish` history (ClickFix `pbpaste \| sh`, `base64 -d \| sh`, reverse shells, quarantine bypasses, `curl \| sh`), `$PATH` & `/etc/paths.d/*` hygiene & shadowing of protected commands (including inactive interactive-shell bin dirs), dev tool `codesign` + notarization + Homebrew `INSTALL_RECEIPT.json` verification + unmanaged script wrappers, Python `site-packages/*.pth` startup execution, Git global hooks / `fsmonitor` / credential helpers, and Claude / Codex / Cursor / Gemini / Antigravity / Zed / Continue / VS Code hooks & MCP configs (incl. interpreter-run scripts, Mach-O binaries, plaintext `http://` MCP URLs, unpinned `npx`/`uvx`) |
 | **5. Timeline** | Recent (14-day) persistence & installer `QuarantineEventsV2` summary, plus automatic `±30m` filesystem + shell history + `QuarantineEventsV2` timeline on `HIGH` findings (or manual `--around` / `--file`) |
 
 ## Report Delivery & Optional Host UI
@@ -77,7 +77,7 @@ macos-security-scan-skill/
 ├── scripts/
 │   └── scan.py               # Read-only macOS triage script (Python 3.8+ stdlib only)
 ├── tests/
-│   └── test_scan.py          # 40 unit tests & AST file-access privacy audit
+│   └── test_scan.py          # 55 unit tests & AST file-access privacy audit
 ├── LICENSE                   # MIT License
 ├── README.md                 # English documentation
 └── README.zh-TW.md           # Traditional Chinese documentation

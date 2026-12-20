@@ -29,12 +29,12 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
 
 [`scripts/scan.py`](./scripts/scan.py) 中所有檔案讀取行為皆受 AST 靜態測試（`TestSourceAudit`）強制規範，僅允許透過五個受保護的讀取函式進行：
 
-1. **Tier 1 — 憑證儲存區（永不開啟內容，且解析 Symlink 防繞過）**
-   `is_sensitive_path()` 會先解析符號連結（symlink），並全面阻擋對以下路徑呼叫 `open()`：SSH、AWS、GPG、kube、Docker、Azure、gcloud、GitHub CLI、1Password/op、各類雲端 CLI（`doctl`、`fly`、`wrangler`、`vercel`、`netlify`、`supabase`、`stripe`、`ngrok`、`rclone`）、Keychains、Cookies、Safari/Chrome/Brave/Edge/Arc/Firefox 瀏覽器 Profile、密碼管理器、加密貨幣錢包、`.env*`、`.netrc`、`.npmrc`、`.pypirc`、`.git-credentials`、`.boto`、`.s3cfg`、`auth.json`、`*credentials*`、`*secret*`、`.pass`、`.username`、`*.pem`、`*.key`、`*.p12`、`*.kdbx` 與 `/etc/kcpassword`。一律僅檢視 `lstat` 檔案屬性（metadata）。
+1. **Tier 1 — 憑證儲存區（永不開啟內容，防 Symlink 與 APFS 大小寫繞過）**
+   `is_sensitive_path()` 會先解析符號連結並統一做大小寫正規化（防護 case-insensitive APFS 繞過），全面阻擋對以下路徑呼叫 `open()`：SSH、AWS、GPG、kube、Docker、Azure、gcloud、GitHub CLI、1Password/op、各類雲端 CLI（`doctl`、`fly`、`wrangler`、`vercel`、`netlify`、`supabase`、`stripe`、`ngrok`、`rclone`）、Keychains、Cookies、Safari/Chrome/Brave/Edge/Arc/Firefox 瀏覽器 Profile、密碼管理器、加密貨幣錢包、`.env*`、`.netrc`、`.npmrc`、`.pypirc`、`.git-credentials`、`.boto`、`.s3cfg`、`auth.json`、`*credentials*`、`*secret*`、`.pass`、`.username`、`*.pem`、`*.key`、`*.p12`、`*.kdbx` 與 `/etc/kcpassword`。一律僅檢視 `lstat` 檔案屬性（metadata）。
 2. **Tier 2 — 可能夾帶機密的混合設定檔（記憶體結構化解析 + 多層遮罩）**
    針對 Shell 啟動檔、指令歷史紀錄、LaunchD plist／腳本、Git 設定、AI Agent / MCP 設定檔與進程參數，僅輸出白名單結構欄位（例如 `EnvironmentVariables` 只列鍵名、MCP 只列 `command`/`args`/脫敏後的 `url` 而不讀 `env` 或 `headers`、Shell rc 明文密鑰只報變數名稱）。所有自由文字皆經過多層 `redact()` 遮罩（常見 Token 前綴、`KEY=VALUE`、CLI 旗標、`dscl -authonly`／`security -w`／`curl -u` 等位置參數密碼、URL 認證資訊與 Query 參數、以及高熵隨機字串）。
 3. **`--strict-privacy` 極致隱私模式**
-   完全跳過所有 Tier-2 文字檔與進程參數讀取，僅依據檔案系統 metadata、程式碼簽章與二進位檔頭執行掃描。
+   完全跳過所有 Tier-2 文字檔、進程參數與 `QuarantineEventsV2` 下載紀錄讀取，僅依據檔案系統 metadata、程式碼簽章與二進位檔頭執行掃描。
 4. **絕不執行傾印機密的子指令或觸發互動提示**
    絕不呼叫 `env`、`printenv`、`security find-*`、`sfltool` 或大範圍 `defaults read`，且所有子進程皆綁定 `stdin=/dev/null`。
 
@@ -50,11 +50,11 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
 
 | 檢查模組 | 稽核內容 |
 | :--- | :--- |
-| **0. 系統基線與覆蓋度** | SIP、Gatekeeper、FileVault、應用程式防火牆、XProtect 版本、Full Disk Access 權限偵測、自動登入狀態（僅檢查 `kcpassword` 是否存在）、`/Library/Managed Preferences` 瀏覽器強制策略（惡意擴充套件／Proxy／搜尋引擎劫持） |
-| **1. 持久化常駐機制** | LaunchDaemons 與 LaunchAgents（隱藏 plist、非 root 可寫入權限、`DYLD_*` 注入、`ProgramArguments`、冒充 Apple 名稱、啟動腳本 `exec` 目標簽章驗證、安全的 `launchctl` 狀態摘要）、App 內建 `SMAppService` 與 LoginItems、`PrivilegedHelperTools`、LoginHook/LogoutHook、StartupItems、`crontab`、使用者與系統 Shell 啟動檔及其 `source` 的腳本（偵測 `alias` 劫持、`DYLD_*`、背景隱藏載荷） |
-| **2. 植入物與暫存外傳區** | 家目錄 `~` 已知竊密木馬檔名（僅看 metadata）、隱藏可執行檔與可疑符號連結、`~/Library` 與 `~/Library/Application Support` 頂層異常執行檔、深度 3 遞迴掃描 `/private/tmp`、`/private/var/tmp`、`/Users/Shared`（包含偵測被複製待外傳的 `Login Data`、`Cookies`、`key4.db`、`wallet.dat` 等檔案） |
-| **3. 執行中進程（Runtime）** | 從暫存區、`/Users/Shared`、掛載 DMG（`/Volumes/*`）或隱藏目錄執行且無信任簽章的進程；即時偵測 `osascript` 假密碼視窗、`dscl -authonly` 驗密、`curl` 壓縮檔上傳、Keychain 傾印指令 |
-| **4. 開發工具與 AI Agent** | 含時間戳的 `zsh` / `bash` / `fish` 指令歷史（ClickFix `pbpaste \| sh`、`base64 -d \| sh`、反向 Shell、解除隔離屬性、`curl \| sh`）、`$PATH` 衛生與關鍵指令（`sudo`、`ssh`、`security` 等）劫持偵測、開發工具 `codesign` + 公證驗證 + Homebrew `INSTALL_RECEIPT.json` 驗證 + 未受管 Script Wrapper 偵測、Git 全域 hooks / `fsmonitor` / credential helper、以及 Claude / Codex / Cursor / Gemini / Antigravity / VS Code 的 hooks 與 MCP 設定 |
+| **0. 系統基線、網路與覆蓋度** | SIP、Gatekeeper、FileVault、應用程式防火牆、XProtect 版本、Full Disk Access 權限偵測、自動登入狀態（僅檢查 `kcpassword` 是否存在）、`/Library/Managed Preferences` 瀏覽器強制策略、`/etc/hosts` 網域劫持、系統代理設定（`scutil --proxy`）、自訂系統受信任 Root CA、已啟用系統／網路擴充功能 |
+| **1. 持久化常駐機制** | LaunchDaemons 與 LaunchAgents（隱藏 plist、非 root 可寫入權限、`DYLD_*` 注入、`ProgramArguments`、`open`/`nohup`/`arch` 跳板啟動器、無 shebang 腳本、冒充 Apple 名稱、啟動腳本 `exec` 目標簽章驗證、安全的 `launchctl` 狀態摘要）、App 內建 `SMAppService` 簽章驗證與 LoginItems、`PrivilegedHelperTools`、`SecurityAgentPlugins`、系統級瀏覽器 External Extensions、LoginHook/LogoutHook、StartupItems、`crontab`、使用者與系統 Shell 啟動檔（含 `$ZDOTDIR`、Fish `conf.d` 與條件式 `source`） |
+| **2. 植入物與暫存外傳區** | 家目錄 `~` 已知竊密木馬檔名（僅看 metadata）、隱藏可執行檔與可疑符號連結、`~/Library` 與 `~/Library/Application Support` 頂層執行檔與隱藏子目錄、遞迴掃描 `/private/tmp`、`/private/var/tmp`、`/Users/Shared` 與個人 `$TMPDIR`（含偵測被複製待外傳的 `Login Data`、`Cookies`、`key4.db`、`wallet.dat` 等檔案） |
+| **3. 執行中進程（Runtime）** | 從暫存區、`/Users/Shared`、掛載 DMG（`/Volumes/*`）或隱藏目錄執行且無信任簽章的進程（含執行後已自磁碟刪除的無檔進程）；即時偵測 `osascript` 假密碼視窗或 Apple Notes／Shell 外傳、`dscl -authonly` 驗密、`curl` 壓縮檔／stdin 上傳、反向 Shell、Keychain 傾印指令 |
+| **4. 開發工具與 AI Agent** | 含時間戳的 `zsh` / `bash` / `fish` 指令歷史（ClickFix `pbpaste \| sh`、`base64 -d \| sh`、反向 Shell、解除隔離屬性、`curl \| sh`）、`$PATH` 與 `/etc/paths.d/*` 衛生及關鍵指令劫持偵測（含非登入環境未載入的使用者 bin 目錄）、開發工具 `codesign` + 公證驗證 + Homebrew `INSTALL_RECEIPT.json` 驗證 + 未受管 Script Wrapper、Python `site-packages/*.pth` 啟動載入檢查、Git 全域 hooks / `fsmonitor` / credential helper，以及 Claude / Codex / Cursor / Gemini / Antigravity / Zed / Continue / VS Code 的 hooks 與 MCP 設定（含直譯器腳本、本機 Mach-O 簽章、明文遠端 `http://` MCP 與未鎖定版本 `npx`/`uvx`） |
 | **5. 時間軸與下載紀錄** | 預設整理近 14 天新增常駐項與安裝包下載來源（`QuarantineEventsV2`），發現 `HIGH` 異常時自動展開 `±30 分鐘` 檔案建立、指令紀錄與下載來源關聯時間軸（亦可手動指定 `--around` 或 `--file`） |
 
 ## 報告呈現與可選 Host UI
@@ -77,7 +77,7 @@ macos-security-scan-skill/
 ├── scripts/
 │   └── scan.py               # 只讀 macOS 資安初篩腳本（僅依賴 Python 3.8+ 標準庫）
 ├── tests/
-│   └── test_scan.py          # 40 項單元測試與 AST 檔案存取隱私稽核
+│   └── test_scan.py          # 55 項單元測試與 AST 檔案存取隱私稽核
 ├── LICENSE                   # MIT 授權條款
 ├── README.md                 # 英文版說明文件
 └── README.zh-TW.md           # 繁體中文版說明文件
