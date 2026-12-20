@@ -1767,13 +1767,20 @@ def check_implants() -> dict:
 PROC_ARG_RULES = [
     ("fake_password_prompt", HIGH, {"osascript"}, re.compile(r"(?:hidden answer|password|administrator privileges)", re.I),
      "osascript is showing a password/admin dialog (classic AMOS credential phishing)"),
+    ("osascript_exfil_or_shell", HIGH, {"osascript"},
+     re.compile(r"(?:application\s+[\"']Notes[\"']|do\s+shell\s+script[^\n]*(?:curl|wget|base64|/tmp/|/Users/Shared/|~/\.))", re.I),
+     "osascript is accessing Apple Notes or running a suspicious shell payload"),
     ("password_validation", HIGH, {"dscl"}, re.compile(r"\s-authonly\b"), "Process is validating the login password with dscl"),
-    ("curl_upload", HIGH, {"curl"}, re.compile(r"(?:\s-F\s|\s--form\s|\s-T\s|--upload-file|--data-binary\s+@)[^\n]*(?:/tmp/|\.zip\b)", re.I),
-     "curl is uploading a temp/zip file (possible exfiltration)"),
+    ("curl_upload", HIGH, {"curl"},
+     re.compile(r"(?:\s-F\s|\s--form\s|\s-T\s|--upload-file|--data-binary\s+@|\s-d\s+@)[^\n]*(?:/tmp/|/var/folders/|/Users/Shared/|\.(?:zip|tar|tgz|tar\.gz)\b|@-)", re.I),
+     "curl is uploading a temp/archive file or stdin stream (possible exfiltration)"),
+    ("reverse_shell_live", HIGH, {"nc", "ncat", "socat"},
+     re.compile(r"(?:\s-\w*e\b|--(?:exec|sh-exec)|\bexec:)", re.I),
+     "Live network tool running with shell/command execution (possible reverse shell)"),
     ("keychain_dump", MEDIUM, {"security"}, re.compile(r"^\S*security\s+(?:dump-keychain|find-internet-password|export)\b"),
      "Process is dumping/exporting keychain items via `security`"),
     ("interpreter_suspicious", MEDIUM, {"sh", "bash", "zsh", "dash", "ksh", "python", "python3", "perl", "ruby"},
-     re.compile(r"^\S+\s+-[ce]\s+.*(?:\b(?:curl|wget)\b[^\n]*\|\s*(?:ba|z)?sh\b|base64\s+(?:-\w*[dD]\b|--decode)|/dev/tcp/)", re.I),
+     re.compile(r"^\S+\s+-[ce]\s+.*(?:\b(?:curl|wget)\b[^\n]*\|\s*(?:ba|z)?sh\b|base64\s+(?:-\w*[dD]\b|--decode)|/dev/tcp/|\bpbpaste\b[^\n]*\|\s*(?:ba|z)?sh\b)", re.I),
      "Interpreter running an inline download-and-execute/decode command"),
 ]
 
@@ -1810,10 +1817,19 @@ def check_processes() -> dict:
         exe_pids.setdefault(exe, []).append(pid)
 
     def eval_exe(exe: str) -> Any:
+        loc = location_risk(exe)
         if not os.path.exists(exe):
+            if loc in HIGH_RISK_LOCATIONS or loc == "hidden_dir_in_home":
+                pids = exe_pids[exe]
+                p0 = procs[pids[0]]
+                parent = procs.get(p0["ppid"], {}).get("exe", "?")
+                sev = HIGH if loc in ("temp_dir", "users_shared", "per_user_temp", "hidden_file_in_home") else MEDIUM
+                return finding(sev, "processes", "process_deleted_executable",
+                               f"Running process executable was deleted from disk ({loc})",
+                               path=exe, pids=pids[:10], parent=parent, location=loc,
+                               args=redact(args_map.get(pids[0], ""))[:300] if args_map else None)
             return None
         rp = os.path.realpath(exe)
-        loc = location_risk(exe)
         if exe.startswith(("/Applications/", "/System/Applications/", HOME_S + "/Applications/")) and not loc:
             light = inspect_codesign(exe, True)
             if sig_class(light) in TRUSTED_SIG:
