@@ -2490,15 +2490,20 @@ def scan_git_config() -> dict:
 
 AGENT_CONFIG_FILES = (
     (".claude/settings.json", "claude"), (".claude/settings.local.json", "claude"), (".claude.json", "claude"),
-    (".cursor/mcp.json", "cursor"), (".gemini/settings.json", "gemini"),
+    (".cursor/mcp.json", "cursor"), (".cursor/hooks.json", "cursor"),
+    (".gemini/settings.json", "gemini"),
     (".gemini/config/mcp_config.json", "antigravity"), (".gemini/config/hooks.json", "antigravity"),
     (".gemini/antigravity/mcp_config.json", "antigravity"), (".codeium/windsurf/mcp_config.json", "windsurf"),
     ("Library/Application Support/Claude/claude_desktop_config.json", "claude-desktop"),
     ("Library/Application Support/Code/User/mcp.json", "vscode"),
+    (".config/zed/settings.json", "zed"), (".continue/config.json", "continue"),
     (".config/opencode/opencode.json", "opencode"), (".codex/config.toml", "codex"),
+    (".mcp.json", "mcp"),
 )
 PLUGIN_HOOK_ROOTS = (".claude/plugins", ".gemini/config/plugins", ".codex/plugins")
-UNPINNED_RE = re.compile(r"^(?:npx|bunx|pnpm\s+dlx|yarn\s+dlx|uvx|pipx\s+run)\b(?:\s+-\S+)*\s+(\S+)")
+UNPINNED_RE = re.compile(
+    r"^(?:npx|bunx|pnpm\s+dlx|yarn\s+dlx|uvx|pipx\s+run)\b(?:\s+(?:--from|-p|--package)\s+\S+|\s+-\S+)*\s+(\S+)"
+)
 SECRET_FIELD_NAMES = {"env", "headers", "environment", "envfile", "auth", "authorization", "oauth", "token", "apikey", "api_key"}
 
 
@@ -2554,7 +2559,11 @@ def extract_agent_entries(data: Any, source: str) -> list:
                 continue
             cmd = cfg.get("command")
             args = as_args(cfg.get("args"))
-            if isinstance(cmd, list):
+            if isinstance(cmd, dict):
+                # Zed context_servers format: {"command": {"path": "...", "args": [...]}}
+                args = as_args(cmd.get("args")) + args
+                cmd = cmd.get("path") or cmd.get("command")
+            elif isinstance(cmd, list):
                 args = as_args(cmd[1:]) + args
                 cmd = cmd[0] if cmd else None
             url = cfg.get("url") or cfg.get("serverUrl") or cfg.get("httpUrl")
@@ -2579,7 +2588,7 @@ def extract_agent_entries(data: Any, source: str) -> list:
 
     if not isinstance(data, dict):
         return out
-    for key in ("mcpServers", "mcp_servers", "mcp", "servers"):
+    for key in ("mcpServers", "mcp_servers", "mcp", "servers", "context_servers"):
         if isinstance(data.get(key), dict):
             mcp_block(data[key], "")
     projects = data.get("projects")
@@ -2601,6 +2610,19 @@ def extract_agent_entries(data: Any, source: str) -> list:
     return out
 
 
+def _agent_command_tokens(e: dict) -> list:
+    cmd = (e.get("command") or "").strip()
+    args = list(e.get("args") or [])
+    if not cmd:
+        return []
+    if args:
+        return [cmd] + args
+    try:
+        return shlex.split(cmd)
+    except ValueError:
+        return cmd.split()
+
+
 def evaluate_agent_entry(e: dict) -> tuple:
     """Returns (public_record, finding|None). Raw args never leave this function unredacted."""
     raw = " ".join([e.get("command") or ""] + e.get("args", [])).strip()
@@ -2614,15 +2636,56 @@ def evaluate_agent_entry(e: dict) -> tuple:
         return pub, finding(HIGH, "toolchain", "agent_command_suspicious",
                             f"AI agent {e['kind']} runs a download/decode/hidden-file command",
                             path=e["source"], name=e["name"], command=pub["command_line"])
-    first = (e.get("command") or "").split(" ")[0]
-    if first:
-        fp = os.path.expanduser(first.replace("$HOME", HOME_S))
-        if os.path.isabs(fp) and os.path.isfile(fp) and sniff_kind(fp) == "script" and not in_managed_tree(os.path.realpath(fp)):
-            txt = safe_read_text(fp, 16384, "agent hook scripts")
-            if txt and SUSPICIOUS_CMD_RE.search(txt):
-                return pub, finding(HIGH, "toolchain", "agent_script_suspicious",
-                                    f"AI agent {e['kind']} script contains download/decode/hidden-file commands",
-                                    path=fp, source=e["source"], name=e["name"], preview=compact_preview(txt, 200))
+
+    if e.get("url"):
+        try:
+            u = urllib.parse.urlsplit(str(e["url"]))
+        except ValueError:
+            u = None
+        if u and u.scheme.lower() == "http" and (u.hostname or "").lower() not in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+            return pub, finding(MEDIUM, "toolchain", "agent_mcp_insecure_http",
+                                f"AI agent {e['kind']} connects to a remote server over plaintext HTTP",
+                                path=e["source"], name=e["name"], url=pub["url"])
+
+    tokens = _agent_command_tokens(e)
+    if tokens:
+        first = _expand_user_path(tokens[0])
+        base = os.path.basename(first)
+        target_fp = first
+        launched_as_script = False
+        if first in SHELL_INTERPRETERS or base in INTERPRETER_NAMES or base in LAUNCHER_NAMES:
+            resolved, launched_as_script = _extract_launched_target(first, tokens[1:])
+            if resolved:
+                target_fp = resolved
+        if os.path.isabs(target_fp) and os.path.isfile(target_fp):
+            rp = os.path.realpath(target_fp)
+            if not in_managed_tree(rp) and not rp.startswith(SYSTEM_PREFIXES):
+                kind = sniff_kind(rp)
+                if kind == "other" and launched_as_script:
+                    head = safe_read_head(rp, 512)
+                    if head is not None and b"\x00" not in head:
+                        kind = "script"
+                if kind == "script":
+                    txt = safe_read_text(rp, 16384, "agent hook scripts")
+                    if txt and SUSPICIOUS_CMD_RE.search(txt):
+                        return pub, finding(HIGH, "toolchain", "agent_script_suspicious",
+                                            f"AI agent {e['kind']} script contains download/decode/hidden-file commands",
+                                            path=target_fp, source=e["source"], name=e["name"], preview=compact_preview(txt, 200))
+                elif kind == "macho":
+                    cs = inspect_codesign(rp)
+                    cls = sig_class(cs)
+                    loc = location_risk(target_fp)
+                    if cls not in TRUSTED_SIG and not expected_adhoc(rp, cls):
+                        sev = HIGH if (loc in HIGH_RISK_LOCATIONS or cls in ("unsigned", "invalid")) else MEDIUM
+                        return pub, finding(sev, "toolchain", "agent_binary_untrusted",
+                                            f"AI agent {e['kind']} executes an untrusted ({cls}) binary",
+                                            path=target_fp, source=e["source"], name=e["name"],
+                                            signer=signer_label(cs), sha256=safe_sha256(rp) if sev == HIGH else None)
+
+    if pub.get("unpinned_package"):
+        return pub, finding(LOW, "toolchain", "agent_unpinned_package",
+                            f"AI agent {e['kind']} auto-fetches an unpinned package via npx/uvx/bunx",
+                            path=e["source"], name=e["name"], command=pub["command_line"])
     return pub, None
 
 
