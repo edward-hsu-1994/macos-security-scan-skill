@@ -99,6 +99,18 @@ class TestPrivacyGuard(unittest.TestCase):
         finally:
             scan.STRICT_PRIVACY = old
 
+    def test_strict_privacy_skips_quarantine_db(self):
+        old = scan.STRICT_PRIVACY
+        try:
+            scan.STRICT_PRIVACY = True
+            with mock.patch("sqlite3.connect", side_effect=AssertionError("sqlite3.connect must not be called")):
+                rows, err = scan.query_quarantine(0.0, 9999999999.0)
+            self.assertEqual(rows, [])
+            self.assertIn("strict-privacy", err)
+            self.assertIn("QuarantineEventsV2 download history", scan._SKIPPED_TIER2)
+        finally:
+            scan.STRICT_PRIVACY = old
+
     def test_non_regular_files_not_opened(self):
         fifo = self.home / "pipe"
         os.mkfifo(fifo)
@@ -573,7 +585,8 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(rc, 0)
         report = json.loads(buf.getvalue())
         self.assertTrue(report["meta"]["strict_privacy"])
-        for k in ("shell history", "AI agent configs", "git config values", "process arguments"):
+        for k in ("shell history", "AI agent configs", "git config values", "process arguments",
+                  "QuarantineEventsV2 download history"):
             self.assertIn(k, report["meta"]["skipped_tier2"])
         self.assertEqual(scan.redact_known(buf.getvalue()), buf.getvalue())
 

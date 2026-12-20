@@ -2437,6 +2437,9 @@ INSTALLER_EXT_RE = re.compile(r"\.(?:dmg|pkg|mpkg|zip|app|command|terminal|sh|sc
 
 
 def query_quarantine(start: float, end: float, installers_only: bool = False, limit: int = 200) -> tuple:
+    if STRICT_PRIVACY:
+        _SKIPPED_TIER2.add("QuarantineEventsV2 download history")
+        return [], "skipped in strict-privacy mode"
     if not QDB.exists():
         return [], "QuarantineEventsV2 not found"
     try:
@@ -2790,6 +2793,8 @@ def main(argv: Any = None) -> int:
         print("Error: macos-security-scan requires macOS (darwin).", file=sys.stderr)
         return 2
     STRICT_PRIVACY = bool(args.strict_privacy)
+    _SKIPPED_TIER2.clear()
+    _BLOCKED_READS.clear()
 
     report = build_report(args)
     if args.format == "json":
