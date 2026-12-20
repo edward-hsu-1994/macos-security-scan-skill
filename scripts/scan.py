@@ -2452,6 +2452,9 @@ def history_files() -> list:
 
 
 def scan_history() -> dict:
+    if STRICT_PRIVACY:
+        _record_skipped_tier2("shell history")
+        return {"findings": [], "files": [], "lines": 0, "domains": [], "_timed": []}
     files = history_files()
     matches: dict = {}
     timed: list = []
