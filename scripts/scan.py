@@ -1450,6 +1450,48 @@ def check_shell_startup() -> dict:
     return {"findings": findings, "rc_files": scanned, "sourced_files": sourced_scanned}
 
 
+def _audit_unbacked_launchctl_jobs(jobs: list) -> list:
+    """Inspect running non-Apple launchd jobs that have no matching on-disk plist (e.g., launchctl submit / deleted plist)."""
+    findings: list = []
+    pids = sorted({pid for pid, _ in jobs})
+    if not pids:
+        return findings
+    rc, out, _ = run_cmd(["ps", "-o", "pid=,comm=", "-p", ",".join(str(p) for p in pids)], timeout=10)
+    pid_exe: dict = {}
+    if rc == 0:
+        for line in out.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and parts[0].isdigit():
+                pid_exe[int(parts[0])] = parts[1]
+    for pid, lbl in jobs:
+        exe = pid_exe.get(pid)
+        if not exe or not exe.startswith("/") or exe.startswith(SYSTEM_PREFIXES):
+            continue
+        loc = location_risk(exe)
+        if not os.path.exists(exe):
+            if loc in HIGH_RISK_LOCATIONS or loc == "hidden_dir_in_home":
+                findings.append(finding(HIGH, "persistence", "launchctl_unbacked_running_job",
+                                        "Running launchd job has no plist on disk and its executable was deleted",
+                                        path=exe, label=lbl, pid=pid, location=loc))
+            continue
+        rp = os.path.realpath(exe)
+        cs = inspect_codesign(rp)
+        cls = sig_class(cs)
+        if cls in TRUSTED_SIG and loc not in HIGH_RISK_LOCATIONS:
+            continue
+        if cls == "invalid" and any(a.startswith("Developer ID Application:") for a in cs.get("authorities") or []) \
+                and re.search(r"resource|subcomponent|sealed", cs.get("error") or "", re.I):
+            continue
+        if expected_adhoc(rp, cls) and loc not in HIGH_RISK_LOCATIONS:
+            continue
+        sev = HIGH if (loc in HIGH_RISK_LOCATIONS or cls == "unsigned") else MEDIUM
+        findings.append(finding(sev, "persistence", "launchctl_unbacked_running_job",
+                                f"Running launchd job without on-disk plist executes {cls} binary",
+                                path=exe, label=lbl, pid=pid, location=loc, signer=signer_label(cs),
+                                sha256=safe_sha256(rp) if sev == HIGH else None))
+    return findings
+
+
 def check_persistence(since_epoch: float) -> dict:
     findings: list = []
     services: list = []
@@ -1701,12 +1743,20 @@ def check_persistence(since_epoch: float) -> dict:
     findings.extend(rc_res["findings"])
 
     non_apple_jobs: list = []
+    running_unbacked: list = []
+    known_labels = {s.get("label") for s in services if s.get("label")} | {a.get("label") for a in bundled if a.get("label")}
     lrc, lout, _ = run_cmd(["launchctl", "list"], timeout=10)
     if lrc == 0:
         for line in lout.splitlines()[1:]:
             parts = line.split("\t")
             if len(parts) == 3 and not parts[2].startswith("com.apple."):
-                non_apple_jobs.append(f"{parts[2]} (pid={parts[0]}, status={parts[1]})")
+                pid_s, status_s, lbl = parts
+                non_apple_jobs.append(f"{lbl} (pid={pid_s}, status={status_s})")
+                if pid_s.isdigit() and lbl not in known_labels \
+                        and not lbl.startswith("application.") and lbl != "com.openssh.ssh-agent":
+                    running_unbacked.append((int(pid_s), lbl))
+    if running_unbacked:
+        findings.extend(_audit_unbacked_launchctl_jobs(running_unbacked))
 
     recent = [
         {"path": s["path"], "btime": s["btime"], "label": s.get("label"),
@@ -2050,8 +2100,33 @@ PROC_ARG_RULES = [
 ]
 
 
+def parse_lsof_listeners(out: str) -> list:
+    """Parse `lsof -nP -iTCP -sTCP:LISTEN` output into deduplicated {pid, command, addr, exposed} entries."""
+    seen: set = set()
+    listeners: list = []
+    for line in out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 9 or not parts[1].isdigit():
+            continue
+        pid = int(parts[1])
+        cmd = parts[0]
+        # NAME column is e.g. '*:7000' or '127.0.0.1:3906' followed by '(LISTEN)'
+        name = parts[-2] if parts[-1] == "(LISTEN)" else parts[-1]
+        if ":" not in name:
+            continue
+        host, _, port = name.rpartition(":")
+        exposed = host not in ("127.0.0.1", "[::1]", "localhost")
+        key = (pid, name)
+        if key in seen:
+            continue
+        seen.add(key)
+        listeners.append({"pid": pid, "command": cmd, "addr": name, "port": port, "exposed": exposed})
+    return listeners
+
+
 def check_processes() -> dict:
     findings: list = []
+    lsof_fut = IO_POOL.submit(run_cmd, ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"], 10)
     rc, out, _ = run_cmd(["ps", "-axww", "-o", "pid=,ppid=,uid=,comm="], timeout=15)
     procs: dict = {}
     if rc == 0:
@@ -2150,7 +2225,57 @@ def check_processes() -> dict:
                 findings.append(finding(sev, "processes", code, title, path=p.get("exe"), pid=pid,
                                         parent=procs.get(p.get("ppid"), {}).get("exe"), args=redact(args)[:300]))
                 break
-    return {"findings": findings, "stats": {"processes": len(procs), "non_system_executables": len(exe_pids)}}
+    lrc, lout, _ = lsof_fut.result()
+    listeners = parse_lsof_listeners(lout) if (lrc == 0 and lout) else []
+    flagged_listener_keys: set = set()
+    for li in listeners:
+        pid = li["pid"]
+        if pid in exclude:
+            continue
+        p = procs.get(pid)
+        if not p:
+            continue
+        exe = p["exe"]
+        li["exe"] = exe
+        if not exe.startswith("/") or exe.startswith(SYSTEM_PREFIXES):
+            continue
+        loc = location_risk(exe)
+        if not os.path.exists(exe):
+            if (exe, li["port"]) not in flagged_listener_keys:
+                flagged_listener_keys.add((exe, li["port"]))
+                findings.append(finding(HIGH, "processes", "process_untrusted_listener",
+                                        f"Deleted executable is listening on TCP {li['addr']}",
+                                        path=exe, pid=pid, addr=li["addr"], exposed=li["exposed"]))
+            continue
+        rp = os.path.realpath(exe)
+        cs = inspect_codesign(rp, light=exe.startswith(("/Applications/", "/System/Applications/", HOME_S + "/Applications/")) and not loc)
+        cls = sig_class(cs)
+        if cls in TRUSTED_SIG and loc not in HIGH_RISK_LOCATIONS:
+            continue
+        if cls == "invalid" and any(a.startswith("Developer ID Application:") for a in cs.get("authorities") or []) \
+                and re.search(r"resource|subcomponent|sealed", cs.get("error") or "", re.I):
+            continue
+        if expected_adhoc(rp, cls) and not li["exposed"] and loc not in HIGH_RISK_LOCATIONS:
+            continue
+        key = (exe, li["addr"])
+        if key in flagged_listener_keys:
+            continue
+        flagged_listener_keys.add(key)
+        sev = HIGH if (loc in HIGH_RISK_LOCATIONS or (li["exposed"] and cls in ("unsigned", "invalid"))) else MEDIUM
+        findings.append(finding(sev, "processes", "process_untrusted_listener",
+                                f"Untrusted ({cls}) process listening on TCP {li['addr']}",
+                                path=exe, pid=pid, addr=li["addr"], exposed=li["exposed"],
+                                signer=signer_label(cs), sha256=safe_sha256(rp) if sev == HIGH else None))
+
+    return {
+        "findings": findings,
+        "stats": {
+            "processes": len(procs),
+            "non_system_executables": len(exe_pids),
+            "listening_sockets": len(listeners),
+        },
+        "listening_sockets": [x for x in listeners if x.get("exposed")][:30],
+    }
 
 
 # ===========================================================================

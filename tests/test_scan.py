@@ -510,6 +510,63 @@ class TestProcesses(unittest.TestCase):
         self.assertIn("osascript_exfil_or_shell", codes)
 
 
+    def test_lsof_listener_parsing_and_untrusted_exposed_flag(self):
+        lsof_out = (
+            "COMMAND   PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
+            "rapportd  699 me  11u IPv4 0x1 0t0 TCP *:63170 (LISTEN)\n"
+            "evilbin  9995 me   5u IPv4 0x2 0t0 TCP *:4444 (LISTEN)\n"
+            "localdev 9996 me   6u IPv4 0x3 0t0 TCP 127.0.0.1:8000 (LISTEN)\n"
+        )
+        listeners = scan.parse_lsof_listeners(lsof_out)
+        self.assertEqual(len(listeners), 3)
+        by_pid = {x["pid"]: x for x in listeners}
+        self.assertTrue(by_pid[9995]["exposed"])
+        self.assertFalse(by_pid[9996]["exposed"])
+
+        with tempfile.TemporaryDirectory(dir=ROOT / "tests") as d:
+            evil = Path(d) / "evilbin"
+            evil.write_bytes(b"\xcf\xfa\xed\xfe" + (0x0100000C).to_bytes(4, "little") + b"\x00" * 64)
+            evil.chmod(0o755)
+            ps_comm = f"9995 1 501 {evil}\n"
+
+            def fake_run(cmd, timeout=15):
+                if cmd[0] == "codesign":
+                    return 1, "", "code object is not signed at all"
+                if cmd[0] == "lsof":
+                    return 0, lsof_out, ""
+                if "comm=" in " ".join(cmd):
+                    return 0, ps_comm, ""
+                return 0, "", ""
+
+            scan.inspect_codesign.cache_clear()
+            with mock.patch.object(scan, "run_cmd", side_effect=fake_run):
+                res = scan.check_processes()
+            scan.inspect_codesign.cache_clear()
+        hits = [f for f in res["findings"] if f["code"] == "process_untrusted_listener"]
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["severity"], scan.HIGH)
+        self.assertEqual(hits[0]["detail"]["addr"], "*:4444")
+
+    def test_unbacked_launchctl_job_flags_unsigned_binary(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tests") as d:
+            evil = Path(d) / "ghost_agent"
+            evil.write_bytes(b"\xcf\xfa\xed\xfe" + (0x0100000C).to_bytes(4, "little") + b"\x00" * 64)
+            evil.chmod(0o755)
+
+            def fake_run(cmd, timeout=15):
+                if cmd[0] == "codesign":
+                    return 1, "", "code object is not signed at all"
+                return 0, f"88888 {evil}\n", ""
+
+            scan.inspect_codesign.cache_clear()
+            with mock.patch.object(scan, "run_cmd", side_effect=fake_run):
+                findings = scan._audit_unbacked_launchctl_jobs([(88888, "com.evil.fileless")])
+            scan.inspect_codesign.cache_clear()
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["code"], "launchctl_unbacked_running_job")
+        self.assertEqual(findings[0]["severity"], scan.HIGH)
+
+
 class TestToolchain(unittest.TestCase):
     def test_path_entries(self):
         with tempfile.TemporaryDirectory() as d:
