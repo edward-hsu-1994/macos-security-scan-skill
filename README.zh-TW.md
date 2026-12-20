@@ -15,7 +15,7 @@
 
 ---
 
-一套只讀、嚴格防洩密的 AI Agent Skill 與獨立 CLI 初篩腳本（`v2.2`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）以及開發者與 AI Agent 工具鏈的供應鏈竄改風險。
+一套只讀、嚴格防洩密的 AI Agent Skill 與獨立 CLI 初篩腳本（`v2.3`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）以及開發者與 AI Agent 工具鏈的供應鏈竄改風險。
 
 ## 為什麼採用「腳本 + Skill」架構？
 
@@ -69,6 +69,9 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
 
 ```text
 macos-security-scan-skill/
+├── .github/
+│   └── workflows/
+│       └── ci.yml            # macOS CI 工作流程（單元測試、AST 稽核與 Smoke Test）
 ├── assets/
 │   ├── wordmark.svg          # 淺色模式標題圖示
 │   └── wordmark-dark.svg     # 深色模式標題圖示

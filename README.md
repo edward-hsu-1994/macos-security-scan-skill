@@ -15,7 +15,7 @@
 
 ---
 
-A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v2.2`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers) and developer / AI-agent supply-chain tampering.
+A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v2.3`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers) and developer / AI-agent supply-chain tampering.
 
 ## Why a Script + Skill?
 
@@ -69,6 +69,9 @@ The skill works in any terminal or AI client using the structured Markdown repor
 
 ```text
 macos-security-scan-skill/
+├── .github/
+│   └── workflows/
+│       └── ci.yml            # macOS CI workflow (unit tests, AST audit, smoke checks)
 ├── assets/
 │   ├── wordmark.svg          # Light-mode wordmark
 │   └── wordmark-dark.svg     # Dark-mode wordmark
