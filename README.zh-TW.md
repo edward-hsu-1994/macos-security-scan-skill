@@ -51,9 +51,9 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
 | 檢查模組 | 稽核內容 |
 | :--- | :--- |
 | **0. 系統基線、網路與覆蓋度** | SIP、Gatekeeper、FileVault、應用程式防火牆、XProtect 版本、Full Disk Access 權限偵測、自動登入狀態（僅檢查 `kcpassword` 是否存在）、`/Library/Managed Preferences` 瀏覽器強制策略、`/etc/hosts` 網域劫持、系統代理設定（`scutil --proxy`）、自訂系統受信任 Root CA、已啟用系統／網路擴充功能 |
-| **1. 持久化常駐機制** | LaunchDaemons 與 LaunchAgents（隱藏 plist、非 root 可寫入權限、`DYLD_*` 注入、`ProgramArguments`、`open`/`nohup`/`arch` 跳板啟動器、無 shebang 腳本、冒充 Apple 名稱、啟動腳本 `exec` 目標簽章驗證、安全的 `launchctl` 狀態摘要）、App 內建 `SMAppService` 簽章驗證與 LoginItems、`PrivilegedHelperTools`、`SecurityAgentPlugins`、系統級瀏覽器 External Extensions、LoginHook/LogoutHook、StartupItems、`crontab`、使用者與系統 Shell 啟動檔（含 `$ZDOTDIR`、Fish `conf.d` 與條件式 `source`） |
+| **1. 持久化常駐機制** | LaunchDaemons 與 LaunchAgents（隱藏 plist、非 root 可寫入權限、`DYLD_*` 注入、`ProgramArguments`、`open`/`nohup`/`arch` 跳板啟動器、無 shebang 腳本、冒充 Apple 名稱、啟動腳本 `exec` 目標簽章驗證、安全的 `launchctl` 狀態摘要與無對應 plist 執行中 job 交叉比對）、App 內建 `SMAppService` 簽章驗證與 LoginItems、`PrivilegedHelperTools`、`SecurityAgentPlugins`、系統級瀏覽器 External Extensions、LoginHook/LogoutHook、StartupItems、`crontab`、使用者與系統 Shell 啟動檔（含 `$ZDOTDIR`、Fish `conf.d` 與條件式 `source`） |
 | **2. 植入物與暫存外傳區** | 家目錄 `~` 已知竊密木馬檔名（僅看 metadata）、隱藏可執行檔與可疑符號連結、`~/Library` 與 `~/Library/Application Support` 頂層執行檔與隱藏子目錄、遞迴掃描 `/private/tmp`、`/private/var/tmp`、`/Users/Shared` 與個人 `$TMPDIR`（含偵測被複製待外傳的 `Login Data`、`Cookies`、`key4.db`、`wallet.dat` 等檔案） |
-| **3. 執行中進程（Runtime）** | 從暫存區、`/Users/Shared`、掛載 DMG（`/Volumes/*`）或隱藏目錄執行且無信任簽章的進程（含執行後已自磁碟刪除的無檔進程）；即時偵測 `osascript` 假密碼視窗或 Apple Notes／Shell 外傳、`dscl -authonly` 驗密、`curl` 壓縮檔／stdin 上傳、反向 Shell、Keychain 傾印指令 |
+| **3. 執行中進程（Runtime）** | 從暫存區、`/Users/Shared`、掛載 DMG（`/Volumes/*`）或隱藏目錄執行且無信任簽章的進程（含執行後已自磁碟刪除的無檔進程）、未受信任的 TCP 監聽進程（`lsof`）、支援 `--deep` 嚴格驗證執行中 `/Applications` App 簽章；即時偵測 `osascript` 假密碼視窗或 Apple Notes／Shell 外傳、`dscl -authonly` 驗密、`curl` 壓縮檔／stdin 上傳、反向 Shell、Keychain 傾印指令 |
 | **4. 開發工具與 AI Agent** | 含時間戳的 `zsh` / `bash` / `fish` 指令歷史（ClickFix `pbpaste \| sh`、`base64 -d \| sh`、反向 Shell、解除隔離屬性、`curl \| sh`）、`$PATH` 與 `/etc/paths.d/*` 衛生及關鍵指令劫持偵測（含非登入環境未載入的使用者 bin 目錄）、開發工具 `codesign` + 公證驗證 + Homebrew `INSTALL_RECEIPT.json` 驗證 + 未受管 Script Wrapper、Python `site-packages/*.pth` 啟動載入檢查、Git 全域 hooks / `fsmonitor` / credential helper，以及 Claude / Codex / Cursor / Gemini / Antigravity / Zed / Continue / VS Code 的 hooks 與 MCP 設定（含直譯器腳本、本機 Mach-O 簽章、明文遠端 `http://` MCP 與未鎖定版本 `npx`/`uvx`） |
 | **5. 時間軸與下載紀錄** | 預設整理近 14 天新增常駐項與安裝包下載來源（`QuarantineEventsV2`），發現 `HIGH` 異常時自動展開 `±30 分鐘` 檔案建立、指令紀錄與下載來源關聯時間軸（亦可手動指定 `--around` 或 `--file`） |
 
@@ -77,7 +77,7 @@ macos-security-scan-skill/
 ├── scripts/
 │   └── scan.py               # 只讀 macOS 資安初篩腳本（僅依賴 Python 3.8+ 標準庫）
 ├── tests/
-│   └── test_scan.py          # 55 項單元測試與 AST 檔案存取隱私稽核
+│   └── test_scan.py          # 61 項單元測試與 AST 檔案存取隱私稽核
 ├── LICENSE                   # MIT 授權條款
 ├── README.md                 # 英文版說明文件
 └── README.zh-TW.md           # 繁體中文版說明文件
@@ -95,8 +95,14 @@ python3 scripts/scan.py --strict-privacy
 # 顯示完整乾淨清單與所有 LOW 項目
 python3 scripts/scan.py --verbose
 
-# 輸出結構化 JSON
-python3 scripts/scan.py --format json
+# 輸出結構化 JSON（亦可直接作為 --diff 基準快照）
+python3 scripts/scan.py --format json > baseline.json
+
+# 與前次基準快照進行唯讀差異比對
+python3 scripts/scan.py --diff baseline.json
+
+# 深度模式：對執行中的 /Applications 進程執行完整嚴格 codesign 驗證
+python3 scripts/scan.py --deep
 
 # 擴大近期常駐項與下載紀錄的檢視區間（預設 14 天）
 python3 scripts/scan.py --since-days 30

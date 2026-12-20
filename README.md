@@ -51,9 +51,9 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-
 | Check | What Is Audited |
 | :--- | :--- |
 | **0. Baseline, Network & Coverage** | SIP, Gatekeeper, FileVault, Application Firewall, XProtect version, Full Disk Access detection, auto-login (`kcpassword` existence), `/Library/Managed Preferences` forced browser policies, `/etc/hosts` domain hijacks, active system proxies (`scutil --proxy`), custom Admin Trust Settings Root CAs, active System/Network Extensions |
-| **1. Persistence** | LaunchDaemons & LaunchAgents (hidden plists, user-writable root services, `DYLD_*` injection, `ProgramArguments`, wrapper launchers like `open`/`nohup`/`arch`, shebangless interpreter scripts, Apple impersonation, script `exec` target verification, safe `launchctl` state), app-bundled `SMAppService` binary signatures & LoginItems, `PrivilegedHelperTools`, `SecurityAgentPlugins`, system-wide browser External Extensions, LoginHook/LogoutHook, StartupItems, `crontab`, user/system shell rc files (`$ZDOTDIR`, Fish `conf.d`, conditional `source`) |
+| **1. Persistence** | LaunchDaemons & LaunchAgents (hidden plists, user-writable root services, `DYLD_*` injection, `ProgramArguments`, wrapper launchers like `open`/`nohup`/`arch`, shebangless interpreter scripts, Apple impersonation, script `exec` target verification, safe `launchctl` state & plist-less running job cross-check), app-bundled `SMAppService` binary signatures & LoginItems, `PrivilegedHelperTools`, `SecurityAgentPlugins`, system-wide browser External Extensions, LoginHook/LogoutHook, StartupItems, `crontab`, user/system shell rc files (`$ZDOTDIR`, Fish `conf.d`, conditional `source`) |
 | **2. Implants & Staging** | Known stealer dotfiles in `~` (metadata only), hidden executables & risky symlinks in `~`, loose executables & hidden subdirectories in `~/Library` & `~/Library/Application Support`, deep scan of `/private/tmp`, `/private/var/tmp`, `/Users/Shared`, and per-user `$TMPDIR` for binaries, scripts, `.app` bundles, and copied browser/keychain/wallet data (`Login Data`, `Cookies`, `key4.db`, `wallet.dat`) |
-| **3. Running Processes** | Processes running from temp dirs, `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden paths without trusted signatures (including executables deleted from disk while running); live `osascript` password dialogs or Apple Notes/shell exfil, `dscl -authonly`, `curl` archive/stdin uploads, reverse shells, keychain dumps |
+| **3. Running Processes** | Processes running from temp dirs, `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden paths without trusted signatures (including executables deleted from disk while running), untrusted processes listening on TCP ports (`lsof`), optional `--deep` strict `codesign` for running `/Applications`; live `osascript` password dialogs or Apple Notes/shell exfil, `dscl -authonly`, `curl` archive/stdin uploads, reverse shells, keychain dumps |
 | **4. Toolchain & AI Agents** | Timestamped `zsh` / `bash` / `fish` history (ClickFix `pbpaste \| sh`, `base64 -d \| sh`, reverse shells, quarantine bypasses, `curl \| sh`), `$PATH` & `/etc/paths.d/*` hygiene & shadowing of protected commands (including inactive interactive-shell bin dirs), dev tool `codesign` + notarization + Homebrew `INSTALL_RECEIPT.json` verification + unmanaged script wrappers, Python `site-packages/*.pth` startup execution, Git global hooks / `fsmonitor` / credential helpers, and Claude / Codex / Cursor / Gemini / Antigravity / Zed / Continue / VS Code hooks & MCP configs (incl. interpreter-run scripts, Mach-O binaries, plaintext `http://` MCP URLs, unpinned `npx`/`uvx`) |
 | **5. Timeline** | Recent (14-day) persistence & installer `QuarantineEventsV2` summary, plus automatic `±30m` filesystem + shell history + `QuarantineEventsV2` timeline on `HIGH` findings (or manual `--around` / `--file`) |
 
@@ -77,7 +77,7 @@ macos-security-scan-skill/
 ├── scripts/
 │   └── scan.py               # Read-only macOS triage script (Python 3.8+ stdlib only)
 ├── tests/
-│   └── test_scan.py          # 55 unit tests & AST file-access privacy audit
+│   └── test_scan.py          # 61 unit tests & AST file-access privacy audit
 ├── LICENSE                   # MIT License
 ├── README.md                 # English documentation
 └── README.zh-TW.md           # Traditional Chinese documentation
@@ -95,8 +95,14 @@ python3 scripts/scan.py --strict-privacy
 # Include full clean inventories and all LOW findings
 python3 scripts/scan.py --verbose
 
-# Structured JSON output
-python3 scripts/scan.py --format json
+# Structured JSON output (also usable as a baseline snapshot for --diff)
+python3 scripts/scan.py --format json > baseline.json
+
+# Read-only diff against a previous baseline JSON snapshot
+python3 scripts/scan.py --diff baseline.json
+
+# Deep mode: full strict codesign verification on running /Applications processes
+python3 scripts/scan.py --deep
 
 # Widen the recent persistence/download window (default: 14 days)
 python3 scripts/scan.py --since-days 30
