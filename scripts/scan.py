@@ -1224,7 +1224,7 @@ RC_RULES = [
 USER_RC_FILES = (".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout", ".profile", ".bashrc",
                  ".bash_profile", ".bash_login", ".config/fish/config.fish")
 SYSTEM_RC_FILES = ("/etc/zshenv", "/etc/zprofile", "/etc/zshrc", "/etc/zlogin", "/etc/profile", "/etc/bashrc")
-SOURCE_RE = re.compile(r"^\s*(?:source|\.)\s+[\"']?([^\s\"';|&]+)[\"']?")
+SOURCE_RE = re.compile(r"(?:^|(?:&&|\|\||;|\bthen|\bdo)\s+)(?:source|\.)\s+[\"']?([^\s\"';|&]+)[\"']?")
 
 
 def scan_rc_text(text: str, file_label: str, time_epoch: Any = None) -> tuple:
@@ -1255,8 +1255,7 @@ def scan_rc_text(text: str, file_label: str, time_epoch: Any = None) -> tuple:
                 findings.append(finding(sev, "persistence", code, title, path=loc, time_epoch=time_epoch,
                                         time_kind="modified", line=redact(s)[:220]))
                 break
-        m_src = SOURCE_RE.match(s)
-        if m_src:
+        for m_src in SOURCE_RE.finditer(s):
             sourced.append(m_src.group(1))
     return findings, sourced
 
@@ -1277,6 +1276,20 @@ def check_shell_startup() -> dict:
     scanned: list = []
     sourced_scanned: list = []
     files = [os.path.join(HOME_S, f) for f in USER_RC_FILES] + list(SYSTEM_RC_FILES)
+    zdotdir = os.environ.get("ZDOTDIR", "").strip()
+    if zdotdir:
+        zdot_exp = os.path.abspath(os.path.expanduser(zdotdir))
+        if zdot_exp != HOME_S and os.path.isdir(zdot_exp):
+            for zf in (".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"):
+                files.append(os.path.join(zdot_exp, zf))
+    fish_confd = os.path.join(HOME_S, ".config/fish/conf.d")
+    if os.path.isdir(fish_confd):
+        try:
+            for fn in sorted(os.listdir(fish_confd))[:40]:
+                if fn.endswith(".fish"):
+                    files.append(os.path.join(fish_confd, fn))
+        except OSError:
+            pass
     pending_sources: list = []
     for fp in files:
         if not os.path.isfile(fp):
@@ -2165,9 +2178,42 @@ def evaluate_tool(item: tuple) -> tuple:
     return rec, None
 
 
+def scan_system_paths_files() -> list:
+    """Audit /etc/paths and /etc/paths.d/* read by macOS path_helper for every login shell."""
+    findings: list = []
+    pfiles: list = []
+    if os.path.isfile("/etc/paths"):
+        pfiles.append("/etc/paths")
+    pd = "/etc/paths.d"
+    if os.path.isdir(pd):
+        try:
+            for fn in sorted(os.listdir(pd)):
+                if not fn.startswith("."):
+                    full = os.path.join(pd, fn)
+                    if os.path.isfile(full):
+                        pfiles.append(full)
+        except OSError:
+            pass
+    for pf in pfiles:
+        if UID != 0 and os.access(pf, os.W_OK):
+            findings.append(finding(HIGH, "toolchain", "system_paths_writable",
+                                    "System path_helper file is writable by the current user", path=pf))
+        txt = safe_read_text(pf, 32768, "system path files")
+        if not txt:
+            continue
+        entries = [ln.strip() for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        if entries:
+            _, pf_findings = evaluate_path_entries(":".join(entries))
+            for f in pf_findings:
+                f["path"] = pf
+                findings.append(f)
+    return findings
+
+
 def scan_dev_tools() -> dict:
     env_path = os.environ.get("PATH", "")
     env_dirs, findings = evaluate_path_entries(env_path)
+    findings.extend(scan_system_paths_files())
     extra = [os.path.join(HOME_S, x) for x in (
         ".local/bin", ".bun/bin", ".cargo/bin", "go/bin", "bin", ".nix-profile/bin",
         ".pyenv/shims", ".asdf/shims", ".local/share/mise/shims", ".volta/bin",
@@ -2179,23 +2225,38 @@ def scan_dev_tools() -> dict:
     nvm = HOME / ".nvm/versions/node"
     if nvm.is_dir():
         extra += sorted(str(p / "bin") for p in nvm.iterdir())
+    extra_unsearched = [d for d in extra if d not in env_dirs and not d.startswith(SYSTEM_PREFIXES)]
     search_dirs = env_dirs + [d for d in extra if d not in env_dirs]
 
     shadow_notes: list = []
+    shadowed_paths: set = set()
     for cmd, sysp in PROTECTED_CMDS.items():
+        sys_rp = os.path.realpath(sysp)
         hits = which_all(cmd, env_dirs)
-        if not hits:
-            continue
-        eff = os.path.realpath(hits[0])
-        if eff == os.path.realpath(sysp):
-            continue
-        if cmd in REPLACEABLE_PROTECTED and (homebrew_keg_ok(eff) or macports_ok(eff) or conda_env_ok(eff)
-                                            or "/nix/store/" in eff or eff.startswith("/Library/Developer/")):
-            shadow_notes.append(f"{cmd} -> {hits[0]}")
-            continue
-        findings.append(finding(HIGH, "toolchain", "protected_command_shadowed",
-                                f"`{cmd}` resolves to {hits[0]} instead of {sysp} (PATH hijack of a security-sensitive command)",
-                                path=hits[0], realpath=eff, sha256=safe_sha256(eff)))
+        if hits:
+            eff = os.path.realpath(hits[0])
+            if eff != sys_rp:
+                if cmd in REPLACEABLE_PROTECTED and (homebrew_keg_ok(eff) or macports_ok(eff) or conda_env_ok(eff)
+                                                    or "/nix/store/" in eff or eff.startswith("/Library/Developer/")):
+                    shadow_notes.append(f"{cmd} -> {hits[0]}")
+                else:
+                    shadowed_paths.add(eff)
+                    findings.append(finding(HIGH, "toolchain", "protected_command_shadowed",
+                                            f"`{cmd}` resolves to {hits[0]} instead of {sysp} (PATH hijack of a security-sensitive command)",
+                                            path=hits[0], realpath=eff, sha256=safe_sha256(eff)))
+        # Also scan common interactive-shell bin dirs absent from a minimal non-login host PATH.
+        for hit in which_all(cmd, extra_unsearched):
+            eff = os.path.realpath(hit)
+            if eff == sys_rp or eff in shadowed_paths:
+                continue
+            if cmd in REPLACEABLE_PROTECTED and (homebrew_keg_ok(eff) or macports_ok(eff) or conda_env_ok(eff)
+                                                or "/nix/store/" in eff or eff.startswith("/Library/Developer/")):
+                shadow_notes.append(f"{cmd} -> {hit} (non-active PATH)")
+                continue
+            shadowed_paths.add(eff)
+            findings.append(finding(HIGH, "toolchain", "protected_command_shadowed_inactive_path",
+                                    f"Executable `{cmd}` found in {os.path.dirname(hit)} (would hijack {sysp} in interactive shells)",
+                                    path=hit, realpath=eff, sha256=safe_sha256(eff)))
 
     candidates: list = []
     seen: set = set()

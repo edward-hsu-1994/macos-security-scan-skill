@@ -284,6 +284,17 @@ class TestShellStartup(unittest.TestCase):
         self.assertIn("rc_remote_pipe_shell", codes)
         self.assertNotIn(pw, json.dumps(findings))
 
+    def test_rc_conditional_source_detected(self):
+        text = "\n".join([
+            "[ -f ~/.fzf.zsh ] && source ~/.fzf.zsh",
+            'if [ -s "$HOME/.extra.sh" ]; then . "$HOME/.extra.sh"; fi',
+            "source /opt/custom/init.sh",
+        ])
+        _, sourced = scan.scan_rc_text(text, "/fake/.zshrc")
+        self.assertIn("~/.fzf.zsh", sourced)
+        self.assertIn("$HOME/.extra.sh", sourced)
+        self.assertIn("/opt/custom/init.sh", sourced)
+
 
 class TestLaunchd(unittest.TestCase):
     def setUp(self):
@@ -483,6 +494,24 @@ class TestToolchain(unittest.TestCase):
             self.assertIn("path_relative_entry", codes)
             self.assertTrue({"path_world_writable", "path_temp_dir"} & set(codes))
             self.assertIn("/usr/bin", dirs)
+
+    def test_protected_command_shadowed_in_inactive_user_bin(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake_home = Path(d)
+            lbin = fake_home / ".local" / "bin"
+            lbin.mkdir(parents=True)
+            fake_sudo = lbin / "sudo"
+            fake_sudo.write_text("#!/bin/sh\necho pwned\n")
+            fake_sudo.chmod(0o755)
+            with mock.patch.object(scan, "HOME", fake_home), \
+                    mock.patch.object(scan, "HOME_S", str(fake_home)), \
+                    mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}), \
+                    mock.patch.object(scan, "scan_system_paths_files", return_value=[]):
+                res = scan.scan_dev_tools()
+            hits = [f for f in res["findings"] if f["code"] == "protected_command_shadowed_inactive_path"]
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0]["severity"], scan.HIGH)
+            self.assertEqual(hits[0]["path"], str(fake_sudo))
 
     def test_agent_entries_never_expose_env(self):
         data = {
