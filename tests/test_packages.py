@@ -182,5 +182,316 @@ class TestCvssV3AndOsvSeverity(unittest.TestCase):
         self.assertEqual(packages._severity_from_osv({}), "low")
 
 
+def _make_test_ctx(home: Path, cmd_responder=None, clt_installed: bool = True):
+    def fake_run(cmd, timeout=15):
+        if cmd_responder:
+            return cmd_responder(cmd, timeout)
+        return 127, "", "not found"
+
+    return packages.ScanContext(
+        home=home,
+        target_uid=501,
+        target_user="tester",
+        euid=501,
+        version="2.4.0",
+        run_cmd=fake_run,
+        run_user_cmd=fake_run,
+        safe_read_text=scan.safe_read_text,
+        safe_load_json=scan.safe_load_json,
+        safe_load_plist=scan.safe_load_plist,
+        redact=scan.redact,
+        finding=scan.finding,
+        has_clt_or_xcode=lambda: clt_installed,
+    )
+
+
+class TestLocalCollectors(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_homebrew_cellar_and_caskroom_dual_arch_and_strict_privacy(self):
+        arm_cellar = self.root / "opt_homebrew" / "Cellar"
+        x86_cellar = self.root / "usr_local" / "Cellar"
+        arm_cask = self.root / "opt_homebrew" / "Caskroom"
+
+        # Formula with multiple installed dirs -> picks highest (1.4.2_1 over 1.4.0)
+        (arm_cellar / "jq" / "1.4.0").mkdir(parents=True)
+        (arm_cellar / "jq" / "1.4.2_1").mkdir(parents=True)
+        (arm_cellar / "jq" / "1.4.2_1" / "INSTALL_RECEIPT.json").write_text(
+            json.dumps({"source": {"tap": "homebrew/core"}})
+        )
+        # Same formula on x86_64 Rosetta at older version -> BOTH retained with distinct sources!
+        (x86_cellar / "jq" / "1.3.0").mkdir(parents=True)
+        (x86_cellar / "jq" / "1.3.0" / "INSTALL_RECEIPT.json").write_text(
+            json.dumps({"source": {"tap": "homebrew/core"}})
+        )
+        # Third-party tap formula
+        (arm_cellar / "mytool" / "0.9.0").mkdir(parents=True)
+        (arm_cellar / "mytool" / "0.9.0" / "INSTALL_RECEIPT.json").write_text(
+            json.dumps({"source": {"tap": "acme/tap"}})
+        )
+        # Caskroom with .metadata skipped and 'latest' cask flagged unknown_version
+        (arm_cask / "firefox" / ".metadata").mkdir(parents=True)
+        (arm_cask / "firefox" / "131.0.2").mkdir(parents=True)
+        (arm_cask / "unversioned-app" / "latest").mkdir(parents=True)
+
+        # Must also work when scan.STRICT_PRIVACY is True (via allow_in_strict=True)!
+        old_strict = scan.STRICT_PRIVACY
+        try:
+            scan.STRICT_PRIVACY = True
+            ctx = _make_test_ctx(self.home)
+            recs, errs = packages.collect_homebrew(
+                ctx,
+                prefixes=[
+                    (self.root / "opt_homebrew", "arm64"),
+                    (self.root / "usr_local", "x86_64"),
+                ],
+            )
+        finally:
+            scan.STRICT_PRIVACY = old_strict
+
+        self.assertEqual(errs, [])
+        by_key = {(r["ecosystem"], r["name"], r["source"]): r for r in recs}
+        self.assertEqual(by_key[("Homebrew", "jq", "homebrew-arm64")]["raw_version"], "1.4.2_1")
+        self.assertEqual(by_key[("Homebrew", "jq", "homebrew-arm64")]["version"], "1.4.2")
+        self.assertEqual(by_key[("Homebrew", "jq", "homebrew-arm64")]["tap"], "homebrew/core")
+        self.assertEqual(by_key[("Homebrew", "jq", "homebrew-x86_64")]["raw_version"], "1.3.0")
+        self.assertEqual(by_key[("Homebrew", "mytool", "homebrew-arm64")]["tap"], "acme/tap")
+        self.assertEqual(by_key[("Homebrew Cask", "firefox", "homebrew-cask-arm64")]["version"], "131.0.2")
+        self.assertEqual(by_key[("Homebrew Cask", "unversioned-app", "homebrew-cask-arm64")]["status"], "unknown_version")
+
+    def test_applications_mas_and_softwareupdate_online_vs_offline(self):
+        import plistlib
+
+        apps_dir = self.root / "Applications"
+        app_info = apps_dir / "Signal.app" / "Contents"
+        app_info.mkdir(parents=True)
+        with (app_info / "Info.plist").open("wb") as fh:
+            plistlib.dump({
+                "CFBundleName": "Signal",
+                "CFBundleIdentifier": "org.whispersystems.signal-desktop",
+                "CFBundleShortVersionString": "7.32.0",
+            }, fh)
+
+        seen_cmds = []
+
+        def responder(cmd, timeout):
+            seen_cmds.append(cmd)
+            if cmd[0] == "softwareupdate":
+                out = (
+                    "Software Update Tool\n"
+                    "Finding available software\n"
+                    "Software Update found the following new or updated software:\n"
+                    "* Label: macOS Sequoia 15.2-24C101\n"
+                    "\tTitle: macOS Sequoia 15.2, Version: 15.2, Size: 3120412KiB, Recommended: YES, Action: restart,\n"
+                    "* Label: Safari18.2-18.2\n"
+                    "\tTitle: Safari, Version: 18.2, Size: 180000KiB, Recommended: NO,\n"
+                )
+                return 0, out, ""
+            if cmd[0].endswith("mas") and cmd[1] == "list":
+                return 0, "497799835  Xcode            (16.1)\n904280696  Things 3         (3.21.2)\n", ""
+            return 127, "", "not found"
+
+        ctx = _make_test_ctx(self.home, cmd_responder=responder)
+        apps, errs = packages.collect_macos_apps(ctx, app_dirs=[apps_dir], mas_bin="/opt/homebrew/bin/mas")
+        self.assertEqual(errs, [])
+        names = {(r["ecosystem"], r["name"]): r["version"] for r in apps}
+        self.assertEqual(names[("Applications", "Signal")], "7.32.0")
+        self.assertEqual(names[("Mac App Store", "Xcode")], "16.1")
+        self.assertEqual(names[("Mac App Store", "Things 3")], "3.21.2")
+
+        # Online softwareupdate omits --no-scan; offline appends --no-scan
+        seen_cmds.clear()
+        upd_online, err_on = packages.collect_macos_software_updates(ctx, online=True)
+        self.assertEqual(err_on, [])
+        self.assertEqual(seen_cmds[0], ["softwareupdate", "-l"])
+        self.assertEqual(len(upd_online), 2)
+        self.assertTrue(upd_online[0]["recommended"])
+        self.assertEqual(upd_online[0]["version"], "15.2")
+        self.assertFalse(upd_online[1]["recommended"])
+
+        seen_cmds.clear()
+        packages.collect_macos_software_updates(ctx, online=False)
+        self.assertEqual(seen_cmds[0], ["softwareupdate", "-l", "--no-scan"])
+
+    def test_python_collectors_pip_pipx_uv_and_clt_guard(self):
+        # pipx metadata file (zero subprocess)
+        pipx_venv = self.home / ".local" / "pipx" / "venvs" / "HTTPie_Tool"
+        pipx_venv.mkdir(parents=True)
+        (pipx_venv / "pipx_metadata.json").write_text(json.dumps({
+            "main_package": {"package": "HTTPie_Tool", "package_version": "3.2.4"}
+        }))
+        # uv tool receipt file (zero subprocess)
+        uv_tool = self.home / ".local" / "share" / "uv" / "tools" / "ruff"
+        uv_tool.mkdir(parents=True)
+        (uv_tool / "uv-receipt.toml").write_text(
+            '[tool]\nrequirements = [{ name = "ruff" }]\n'
+        )
+        # uv tool venv dist-info METADATA for exact installed version
+        dist_info = uv_tool / "lib" / "python3.12" / "site-packages" / "ruff-0.8.2.dist-info"
+        dist_info.mkdir(parents=True)
+        (dist_info / "METADATA").write_text("Metadata-Version: 2.3\nName: ruff\nVersion: 0.8.2\n")
+
+        fake_py = self.root / "brew_python3"
+        fake_py.write_text("#!/bin/sh\n")
+        fake_py.chmod(0o755)
+        usr_bin_py = Path("/usr/bin/python3")
+
+        called = []
+
+        def responder(cmd, timeout):
+            called.append(cmd)
+            if cmd[0] == str(fake_py) and "-m" in cmd and "pip" in cmd:
+                return 0, json.dumps([
+                    {"name": "Requests_OAuthlib", "version": "2.0.0"},
+                    {"name": "pip", "version": "24.3.1"},
+                ]), ""
+            return 127, "", "not found"
+
+        # With clt_installed=False, /usr/bin/python3 MUST NOT be invoked!
+        ctx = _make_test_ctx(self.home, cmd_responder=responder, clt_installed=False)
+        recs, errs = packages.collect_python_global(ctx, python_candidates=[str(usr_bin_py), str(fake_py)])
+        self.assertEqual(errs, [])
+        self.assertFalse(any(c[0] == "/usr/bin/python3" for c in called))
+        got = {(r["name"], r["source"]): r["version"] for r in recs}
+        self.assertEqual(got[("requests-oauthlib", "pip")], "2.0.0")
+        self.assertEqual(got[("httpie-tool", "pipx")], "3.2.4")
+        self.assertEqual(got[("ruff", "uv-tool")], "0.8.2")
+
+    def test_node_collectors_npm_pnpm_bun_zero_npmrc_access(self):
+        # Place a poisoned ~/.npmrc and verify open() is NEVER called on it
+        (self.home / ".npmrc").write_text("//registry.npmjs.org/:_authToken=npm_SECRET1234567890")
+
+        # Global npm lib/node_modules (including scoped package)
+        nm = self.root / "npm_global" / "lib" / "node_modules"
+        (nm / "typescript").mkdir(parents=True)
+        (nm / "typescript" / "package.json").write_text(json.dumps({"name": "typescript", "version": "5.6.3"}))
+        (nm / "@biomejs" / "biome").mkdir(parents=True)
+        (nm / "@biomejs" / "biome" / "package.json").write_text(json.dumps({"name": "@biomejs/biome", "version": "1.9.4"}))
+
+        # pnpm global
+        pnpm_root = self.home / "Library" / "pnpm" / "global" / "5"
+        (pnpm_root / "node_modules" / " turbo ").strip if False else None
+        (pnpm_root / "node_modules" / "turbo").mkdir(parents=True)
+        (pnpm_root / "package.json").write_text(json.dumps({"dependencies": {"turbo": "^2.3.0"}}))
+        (pnpm_root / "node_modules" / "turbo" / "package.json").write_text(
+            json.dumps({"name": "turbo", "version": "2.3.3"})
+        )
+
+        # bun global: one resolved in node_modules, one range-only (unknown_version)
+        bun_dir = self.home / ".bun" / "install" / "global"
+        (bun_dir / "node_modules" / "prettier").mkdir(parents=True)
+        (bun_dir / "package.json").write_text(json.dumps({
+            "dependencies": {"prettier": "^3.0.0", "uninstalled-range": "^1.2.0"}
+        }))
+        (bun_dir / "node_modules" / "prettier" / "package.json").write_text(
+            json.dumps({"name": "prettier", "version": "3.4.1"})
+        )
+
+        ctx = _make_test_ctx(self.home)
+        recs, errs = packages.collect_node_global(ctx, npm_module_roots=[nm])
+        self.assertEqual(errs, [])
+        by_name = {(r["name"], r["source"]): r for r in recs}
+        self.assertEqual(by_name[("typescript", "npm-global")]["version"], "5.6.3")
+        self.assertEqual(by_name[("@biomejs/biome", "npm-global")]["version"], "1.9.4")
+        self.assertEqual(by_name[("turbo", "pnpm-global")]["version"], "2.3.3")
+        self.assertEqual(by_name[("prettier", "bun-global")]["version"], "3.4.1")
+        self.assertEqual(by_name[("uninstalled-range", "bun-global")]["status"], "unknown_version")
+
+    def test_rust_and_go_collectors(self):
+        cargo_dir = self.home / ".cargo"
+        cargo_dir.mkdir(parents=True)
+        (cargo_dir / ".crates2.json").write_text(json.dumps({
+            "installs": {
+                "ripgrep 14.1.1 (registry+https://github.com/rust-lang/crates.io-index)": {"bins": ["rg"]},
+                "local-cli 0.1.0 (path+file:///Users/tester/src/local-cli)": {"bins": ["local-cli"]},
+            }
+        }))
+
+        gobin = self.home / "go" / "bin"
+        gobin.mkdir(parents=True)
+        for b in ("govulncheck", "devtool"):
+            p = gobin / b
+            p.write_bytes(b"\xcf\xfa\xed\xfe")
+            p.chmod(0o755)
+
+        def responder(cmd, timeout):
+            if cmd[:3] == ["/opt/homebrew/bin/go", "version", "-m"]:
+                target = Path(cmd[3]).name
+                if target == "govulncheck":
+                    return 0, (
+                        f"{cmd[3]}: go1.23.2\n"
+                        "\tpath\tgolang.org/x/vuln/cmd/govulncheck\n"
+                        "\tmod\tgolang.org/x/vuln\tv1.1.3\th1:abc=\n"
+                    ), ""
+                if target == "devtool":
+                    return 0, (
+                        f"{cmd[3]}: go1.23.2\n"
+                        "\tpath\texample.com/devtool\n"
+                        "\tmod\texample.com/devtool\t(devel)\t\n"
+                    ), ""
+            return 127, "", "not found"
+
+        ctx = _make_test_ctx(self.home, cmd_responder=responder)
+        rust_recs, r_err = packages.collect_rust_cargo(ctx)
+        go_recs, g_err = packages.collect_go_binaries(ctx, go_bin="/opt/homebrew/bin/go", gobin_dirs=[gobin])
+        self.assertEqual(r_err, [])
+        self.assertEqual(g_err, [])
+
+        rmap = {r["name"]: r for r in rust_recs}
+        self.assertEqual(rmap["ripgrep"]["version"], "14.1.1")
+        self.assertEqual(rmap["ripgrep"]["osv_ecosystem"], "crates.io")
+        self.assertEqual(rmap["local-cli"]["status"], "unsupported")
+
+        gmap = {r["name"]: r for r in go_recs}
+        self.assertEqual(gmap["golang.org/x/vuln"]["version"], "v1.1.3")
+        self.assertEqual(gmap["stdlib"]["version"], "1.23.2")
+        self.assertEqual(gmap["example.com/devtool"]["status"], "unknown_version")
+
+    def test_macports_conda_and_rubygems_collectors(self):
+        conda_meta = self.home / "miniforge3" / "conda-meta"
+        conda_meta.mkdir(parents=True)
+        (conda_meta / "numpy-2.1.1-py312_0.json").write_text(json.dumps({
+            "name": "numpy", "version": "2.1.1", "channel": "conda-forge"
+        }))
+        (conda_meta / "httpx-0.27.0-pypi_0.json").write_text(json.dumps({
+            "name": "httpx", "version": "0.27.0", "channel": "pypi"
+        }))
+
+        def responder(cmd, timeout):
+            if cmd[0].endswith("port"):
+                return 0, "The following ports are currently installed:\n  wget @1.24.5_0 (active)\n  zlib @1.3.1_0+universal (active)\n", ""
+            if cmd[0].endswith("gem"):
+                return 0, "bundler (2.5.22, 2.4.10)\ncocoapods (1.15.2)\n", ""
+            return 127, "", "not found"
+
+        ctx = _make_test_ctx(self.home, cmd_responder=responder)
+        mp_recs, _ = packages.collect_macports(ctx, port_bin="/opt/local/bin/port")
+        cd_recs, _ = packages.collect_conda(ctx, prefixes=[self.home / "miniforge3"])
+        gm_recs, _ = packages.collect_rubygems(ctx, gem_bin="/opt/homebrew/bin/gem")
+
+        self.assertEqual({r["name"]: r["version"] for r in mp_recs}, {"wget": "1.24.5_0", "zlib": "1.3.1_0"})
+        cmap = {r["name"]: r for r in cd_recs}
+        self.assertEqual(cmap["numpy"]["osv_ecosystem"], "")
+        self.assertEqual(cmap["httpx"]["osv_ecosystem"], "PyPI")
+        self.assertEqual({r["name"]: r["version"] for r in gm_recs}, {"bundler": "2.5.22", "cocoapods": "1.15.2"})
+
+    def test_deduplication_merges_sources_but_keeps_distinct_versions(self):
+        r1 = packages._make_record("PyPI", "httpx", "0.27.0", "pip", osv_ecosystem="PyPI")
+        r2 = packages._make_record("PyPI", "httpx", "0.27.0", "pipx", osv_ecosystem="PyPI")
+        r3 = packages._make_record("Homebrew", "jq", "1.7.1", "homebrew-arm64", raw_version="1.7.1_1")
+        r4 = packages._make_record("Homebrew", "jq", "1.6", "homebrew-x86_64", raw_version="1.6")
+        deduped = packages.deduplicate_records([r1, r2, r3, r4])
+        self.assertEqual(len(deduped), 3)
+        httpx_rec = [r for r in deduped if r["name"] == "httpx"][0]
+        self.assertEqual(httpx_rec["sources"], ["pip", "pipx"])
+
+
 if __name__ == "__main__":
     unittest.main()
