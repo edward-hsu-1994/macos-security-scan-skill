@@ -437,6 +437,34 @@ class TestStagingAndHome(unittest.TestCase):
         self.assertEqual(codes, ["known_stealer_filename"])
         self.assertNotIn("hunter2", json.dumps(res))
 
+    def test_hidden_subdir_in_library_application_support_flagged(self):
+        hidden_dir = self.d / "Library" / "Application Support" / ".helper"
+        hidden_dir.mkdir(parents=True)
+        implant = hidden_dir / "runner"
+        implant.write_text("#!/bin/sh\necho hi\n")
+        implant.chmod(0o755)
+        findings = scan.scan_library_loose_executables(self.d)
+        hits = [f for f in findings if f["code"] == "hidden_dir_executable_in_library"]
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["severity"], scan.HIGH)
+        self.assertEqual(hits[0]["path"], str(implant))
+
+    def test_tmpdir_skip_prefixes_and_quiet_hidden(self):
+        (self.d / ".benign_marker").write_text("x")
+        apple_dir = self.d / "com.apple.Safari"
+        apple_dir.mkdir()
+        (apple_dir / ".hidden_exec").write_text("#!/bin/sh\necho ok\n")
+        (apple_dir / ".hidden_exec").chmod(0o755)
+        stage = self.d / "exfil"
+        stage.mkdir()
+        (stage / "Login Data").write_bytes(b"SQLite format 3\x00")
+        findings, _ = scan.scan_staging_dir(str(self.d), max_depth=2, max_entries=500,
+                                            skip_dir_prefixes=scan.TMPDIR_SKIP_PREFIXES, quiet_hidden_low=True)
+        codes = [f["code"] for f in findings]
+        self.assertIn("stolen_data_staging", codes)
+        self.assertNotIn("hidden_file_in_staging", codes)
+        self.assertNotIn("script_in_staging", codes)
+
 
 class TestProcesses(unittest.TestCase):
     def test_deleted_executable_in_risky_location_flagged(self):

@@ -1642,11 +1642,15 @@ def scan_home_dotfiles(home: Any = None) -> dict:
     return {"findings": findings, "entries": entries}
 
 
-def scan_library_loose_executables() -> list:
+BENIGN_LIBRARY_HIDDEN_DIRS = {".Trash", ".Spotlight-V100", ".fseventsd", ".TemporaryItems"}
+
+
+def scan_library_loose_executables(home: Any = None) -> list:
+    home_s = str(home or HOME_S)
     findings: list = []
-    for base in (os.path.join(HOME_S, "Library"), os.path.join(HOME_S, "Library/Application Support")):
+    for base in (os.path.join(home_s, "Library"), os.path.join(home_s, "Library/Application Support")):
         try:
-            names = os.listdir(base)
+            names = sorted(os.listdir(base))
         except OSError:
             continue
         for name in names:
@@ -1654,6 +1658,34 @@ def scan_library_loose_executables() -> list:
             try:
                 st = os.lstat(p)
             except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode) and name.startswith(".") and name not in BENIGN_LIBRARY_HIDDEN_DIRS:
+                try:
+                    sub_names = sorted(os.listdir(p))[:100]
+                except OSError:
+                    sub_names = []
+                for sub in sub_names:
+                    sp = os.path.join(p, sub)
+                    try:
+                        sst = os.lstat(sp)
+                    except OSError:
+                        continue
+                    if not (stat.S_ISREG(sst.st_mode) and (sst.st_mode & 0o111)):
+                        continue
+                    rec = _exec_record(sp)
+                    if rec["kind"] == "blocked":
+                        findings.append(finding(HIGH, "implants", "hidden_dir_executable_in_library",
+                                                "Executable inside a hidden ~/Library subdirectory (not opened due to sensitive-name guard)",
+                                                path=sp, time_epoch=birth(sst), size=sst.st_size))
+                        continue
+                    if rec["kind"] not in ("macho", "script"):
+                        continue
+                    trusted = rec.get("class") in TRUSTED_SIG
+                    if trusted:
+                        continue
+                    findings.append(finding(HIGH, "implants", "hidden_dir_executable_in_library",
+                                            "Untrusted executable inside a hidden ~/Library or Application Support subdirectory",
+                                            path=sp, time_epoch=birth(sst), **rec))
                 continue
             if not (stat.S_ISREG(st.st_mode) and st.st_mode & 0o111):
                 continue
@@ -1670,7 +1702,11 @@ def scan_library_loose_executables() -> list:
     return findings
 
 
-def scan_staging_dir(root: str, max_depth: int = 3, max_entries: int = 4000) -> tuple:
+TMPDIR_SKIP_PREFIXES = ("com.apple.", "TemporaryItems", "CloudKit", "org.chromium.", "go-build", "pytest-", "cargo-install")
+
+
+def scan_staging_dir(root: str, max_depth: int = 3, max_entries: int = 4000,
+                     skip_dir_prefixes: tuple = (), quiet_hidden_low: bool = False) -> tuple:
     findings: list = []
     count = 0
     stolen_by_parent: dict = {}
@@ -1714,6 +1750,8 @@ def scan_staging_dir(root: str, max_depth: int = 3, max_entries: int = 4000) -> 
                     continue
                 if name in ("node_modules", ".git", "__MACOSX") or stat.S_ISLNK(st.st_mode):
                     continue
+                if skip_dir_prefixes and any(name.startswith(pre) for pre in skip_dir_prefixes):
+                    continue
                 walk(e.path, depth + 1)
                 continue
             if not stat.S_ISREG(st.st_mode):
@@ -1742,7 +1780,7 @@ def scan_staging_dir(root: str, max_depth: int = 3, max_entries: int = 4000) -> 
                 findings.append(finding(MEDIUM, "implants", "executable_in_staging_blocked_name",
                                         "Executable in a staging folder (not opened due to sensitive-filename guard)",
                                         path=e.path, time_epoch=bt, size=st.st_size, mode=stat.filemode(st.st_mode)))
-            elif hidden and depth == 0:
+            elif hidden and depth == 0 and not quiet_hidden_low:
                 sev = MEDIUM if root.startswith("/Users/Shared") else LOW
                 findings.append(finding(sev, "implants", "hidden_file_in_staging", "Hidden file in a staging folder (metadata only)",
                                         path=e.path, time_epoch=bt, size=st.st_size))
@@ -1758,18 +1796,40 @@ def scan_staging_dir(root: str, max_depth: int = 3, max_entries: int = 4000) -> 
 STAGING_ROOTS = ("/private/tmp", "/private/var/tmp", "/Users/Shared")
 
 
+def _per_user_tmpdir() -> Any:
+    raw = os.environ.get("TMPDIR", "").strip()
+    if not raw:
+        return None
+    rp = os.path.realpath(raw)
+    if re.match(r"^/(?:private/)?var/folders/[^/]+/[^/]+/T$", rp) and os.path.isdir(rp):
+        return rp
+    return None
+
+
 def check_implants() -> dict:
     home_res = scan_home_dotfiles()
     findings = list(home_res["findings"])
     findings.extend(scan_library_loose_executables())
+    staging_jobs = [(r, 3, 4000, (), False) for r in STAGING_ROOTS]
+    utmp = _per_user_tmpdir()
+    if utmp:
+        staging_jobs.append((utmp, 2, 2000, TMPDIR_SKIP_PREFIXES, True))
     staging_counts: dict = {}
-    for res, root in zip(pmap(scan_staging_dir, list(STAGING_ROOTS)), STAGING_ROOTS):
+    staging_truncated: list = []
+    for res, job in zip(pmap(lambda j: scan_staging_dir(*j), staging_jobs), staging_jobs):
         f, n = res
+        root, _depth, limit, _skip, _quiet = job
         findings.extend(f)
         staging_counts[root] = n
+        if n >= limit:
+            staging_truncated.append(root)
     return {
         "findings": findings,
-        "stats": {"home_dot_entries": len(home_res["entries"]), "staging_entries_scanned": staging_counts},
+        "stats": {
+            "home_dot_entries": len(home_res["entries"]),
+            "staging_entries_scanned": staging_counts,
+            "staging_truncated": staging_truncated,
+        },
         "home_dot_entries": home_res["entries"],
     }
 
