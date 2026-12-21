@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import ast
+import ctypes
 import importlib.util
 import io
 import json
 import os
 import plistlib
+import sqlite3
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -1009,6 +1012,383 @@ class TestBaselineDiff(unittest.TestCase):
             secret.write_text('{"findings": []}')
             with mock.patch("builtins.open", side_effect=AssertionError("must not open sensitive path")):
                 self.assertIsNone(scan.safe_load_json(secret, "baseline diff snapshot", allow_in_strict=True))
+
+
+class TestQuarantineXattr(unittest.TestCase):
+    def test_parse_quarantine_xattr_valid_and_nul(self):
+        raw = b"01c1;6b27ec02;Edge;1022F6C8-1B6C-47FC-98F5-BD9A14E33CC2\x00"
+        q = scan.parse_quarantine_xattr(raw)
+        ts = int("6b27ec02", 16)
+        self.assertEqual(q["flags"], "01c1")
+        self.assertEqual(q["time_epoch"], ts)
+        self.assertEqual(q["time"], scan.fmt_ts(ts))
+        self.assertEqual(q["agent"], "Edge")
+        self.assertEqual(q["event_id"], "1022F6C8-1B6C-47FC-98F5-BD9A14E33CC2")
+        self.assertEqual(scan.parse_quarantine_xattr("0181;65000000;Safari;AAAA-BBBB")["flags"], "0181")
+
+    def test_parse_quarantine_xattr_malformed(self):
+        for raw in (None, b"", b"garbage", b"01c1;zzzz;Edge;uuid", b"01c1;6b27ec02;Edge", b";6b27ec02;Edge;uuid"):
+            self.assertIsNone(scan.parse_quarantine_xattr(raw), raw)
+
+    def test_parse_where_froms_xattr_redacts_dedupes_caps(self):
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop"
+        urls = [
+            "https://dl.example.com/app.dmg?token=secret123&sig=abcd",
+            "https://dl.example.com/app.dmg?token=other",
+            f"https://cdn.example.com/{jwt}",
+            "https://dl.example.com/third.dmg",
+            "https://dl.example.com/fourth.dmg",
+            "https://dl.example.com/fifth.dmg",
+            "",
+            42,
+        ]
+        raw = plistlib.dumps(urls)
+        out = scan.parse_where_froms_xattr(raw)
+        self.assertEqual(len(out), 4)
+        self.assertEqual(out[0], "https://dl.example.com/app.dmg?[query-redacted]")
+        self.assertEqual(out[1], "https://cdn.example.com/[REDACTED]")
+        self.assertNotIn("secret123", json.dumps(out))
+        self.assertNotIn(jwt, json.dumps(out))
+        self.assertTrue(all(out.count(u) == 1 for u in out))
+        self.assertEqual(scan.parse_where_froms_xattr(b"not a plist"), [])
+        self.assertEqual(scan.parse_where_froms_xattr(None), [])
+
+    def test_safe_getxattr_blocks_sensitive_path(self):
+        secret = Path.home() / ".ssh" / "id_ed25519"
+        fake = mock.MagicMock(side_effect=AssertionError("getxattr must not be called"))
+        old_skipped = set(scan._BLOCKED_READS)
+        try:
+            with mock.patch.object(scan, "_get_libc_getxattr", return_value=fake):
+                self.assertIsNone(scan.safe_getxattr(secret, "com.apple.quarantine"))
+                self.assertIsNone(scan.safe_getxattr("/Users/x/.netrc", "com.apple.quarantine"))
+            fake.assert_not_called()
+            self.assertIn(str(secret), scan._BLOCKED_READS)
+        finally:
+            scan._BLOCKED_READS.clear()
+            scan._BLOCKED_READS.update(old_skipped)
+
+    def test_safe_getxattr_nofollow_and_limits(self):
+        payload = b"01c1;6b27ec02;Edge;uuid"
+        calls = []
+
+        def fake_getxattr(path, attr, buf, size, pos, options):
+            calls.append((path, attr, size, options))
+            if size == 0:
+                return len(payload)
+            ctypes.memmove(buf, payload, len(payload))
+            return len(payload)
+
+        with mock.patch.object(scan, "_get_libc_getxattr", return_value=fake_getxattr):
+            got = scan.safe_getxattr("/Applications/X.app", "com.apple.quarantine")
+            missing = scan.safe_getxattr("/Applications/X.app", "com.apple.quarantine", max_bytes=4)
+        self.assertEqual(got, payload)
+        self.assertIsNone(missing)
+        self.assertTrue(calls)
+        self.assertTrue(all((options & scan.XATTR_NOFOLLOW) == scan.XATTR_NOFOLLOW
+                            for _path, _attr, _size, options in calls))
+        # Large attributes are rejected after the size probe without allocating.
+        def huge_getxattr(path, attr, buf, size, pos, options):
+            return 999999
+        with mock.patch.object(scan, "_get_libc_getxattr", return_value=huge_getxattr):
+            self.assertIsNone(scan.safe_getxattr("/Applications/X.app", "com.apple.quarantine", max_bytes=16))
+        # Missing attribute / syscall error returns None.
+        with mock.patch.object(scan, "_get_libc_getxattr", return_value=lambda *a: -1):
+            self.assertIsNone(scan.safe_getxattr("/Applications/X.app", "com.apple.quarantine"))
+
+
+class TestQuarantineSummary(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.qdb = Path(self.tmp.name) / "QuarantineEventsV2"
+        conn = sqlite3.connect(self.qdb)
+        try:
+            conn.execute(
+                "CREATE TABLE LSQuarantineEvent (LSQuarantineEventIdentifier TEXT, LSQuarantineTimeStamp REAL, "
+                "LSQuarantineAgentName TEXT, LSQuarantineOriginURLString TEXT, LSQuarantineDataURLString TEXT)"
+            )
+            now = time.time()
+            rows = [
+                ("EV-DMG", now - 100 - scan.CD_OFFSET, "Safari",
+                 "https://dl.example.com/Big.dmg?token=secret123", "https://dl.example.com/Big.dmg?token=secret123"),
+                ("EV-EDGE-1", now - 200 - scan.CD_OFFSET, "Edge", None, None),
+                ("EV-EDGE-2", now - 300 - scan.CD_OFFSET, "Edge", None, None),
+                ("EV-EDGE-3", now - 400 - scan.CD_OFFSET, "Edge", "", ""),
+                ("EV-PAGE", now - 500 - scan.CD_OFFSET, "Safari", "https://example.com/page", "https://example.com/page"),
+            ]
+            conn.executemany("INSERT INTO LSQuarantineEvent VALUES (?, ?, ?, ?, ?)", rows)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_summary_counts_url_less_browser_rows_and_installers(self):
+        old_qdb, old_strict = scan.QDB, scan.STRICT_PRIVACY
+        try:
+            scan.QDB = self.qdb
+            scan.STRICT_PRIVACY = False
+            now = time.time()
+            installers, summary, err = scan.query_quarantine_summary(now - 86400, now + 60, limit=15)
+        finally:
+            scan.QDB, scan.STRICT_PRIVACY = old_qdb, old_strict
+        self.assertIsNone(err)
+        self.assertEqual(summary["total_events"], 5)
+        self.assertEqual(summary["url_less_count"], 3)
+        self.assertEqual(summary["url_less_by_agent"], {"Edge": 3})
+        self.assertEqual(len(installers), 1)
+        self.assertEqual(installers[0]["event_id"], "EV-DMG")
+        self.assertNotIn("secret123", installers[0]["origin"] + installers[0]["data"])
+        self.assertFalse(installers[0]["url_omitted"])
+
+    def test_summary_strict_privacy_skips_db(self):
+        old_qdb, old_strict = scan.QDB, scan.STRICT_PRIVACY
+        old_skipped = set(scan._SKIPPED_TIER2)
+        try:
+            scan.QDB = self.qdb
+            scan.STRICT_PRIVACY = True
+            with mock.patch("sqlite3.connect", side_effect=AssertionError("sqlite3.connect must not be called")):
+                installers, summary, err = scan.query_quarantine_summary(0.0, time.time() + 60)
+            self.assertEqual(installers, [])
+            self.assertEqual(summary, {"total_events": 0, "url_less_count": 0, "url_less_by_agent": {}})
+            self.assertIn("strict-privacy", err)
+            self.assertIn("QuarantineEventsV2 download history", scan._SKIPPED_TIER2)
+        finally:
+            scan.QDB, scan.STRICT_PRIVACY = old_qdb, old_strict
+            scan._SKIPPED_TIER2.clear()
+            scan._SKIPPED_TIER2.update(old_skipped)
+
+
+class TestRecentQuarantinedApps(unittest.TestCase):
+    BASE = 1700000000.0
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "Applications"
+        self.root.mkdir()
+        self.fresh = self.root / "Fresh.app"
+        self.fresh.mkdir()
+        self.old = self.root / "Old.app"
+        self.old.mkdir()
+        self.q_ts = int(self.BASE - 100)
+        self.q_raw = f"01c1;{self.q_ts:x};Edge;UUID-FRESH".encode()
+        self.wf_raw = plistlib.dumps([
+            "https://dl.example.com/fresh.dmg?token=secret123",
+            "https://dl.example.com/fresh.dmg?token=other",
+            "https://dl.example.com/other.dmg",
+        ])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, strict=False, since=BASE - 3600):
+        old_strict = scan.STRICT_PRIVACY
+        old_skipped = set(scan._SKIPPED_TIER2)
+        attrs_read = []
+
+        def fake_getxattr(path, attr, max_bytes=16384):
+            attrs_read.append((str(path), attr))
+            if path == str(self.fresh):
+                if attr == "com.apple.quarantine":
+                    return self.q_raw
+                if attr == "com.apple.metadata:kMDItemWhereFroms":
+                    return self.wf_raw
+            return None
+
+        def fake_cs(path, light=False):
+            return {"signed": True, "valid": True, "adhoc": False,
+                    "authorities": ["Developer ID Application: Example Inc (ABC1234567)"],
+                    "team_id": "ABC1234567", "notarized": True, "error": None}
+
+        scan.inspect_codesign.cache_clear()
+        try:
+            scan.STRICT_PRIVACY = strict
+            with mock.patch.object(scan, "_quarantined_app_roots", return_value=(self.root,)), \
+                    mock.patch.object(scan, "safe_getxattr", side_effect=fake_getxattr), \
+                    mock.patch.object(scan, "inspect_codesign", side_effect=fake_cs):
+                res = scan.scan_recent_quarantined_apps(since, now_epoch=self.BASE, limit=20)
+            self.attrs_read = attrs_read
+            self.skipped_snapshot = set(scan._SKIPPED_TIER2)
+            return res
+        finally:
+            scan.STRICT_PRIVACY = old_strict
+            scan._SKIPPED_TIER2.clear()
+            scan._SKIPPED_TIER2.update(old_skipped)
+            scan.inspect_codesign.cache_clear()
+
+    def test_standard_mode_includes_redacted_where_from_and_signature(self):
+        res = self._run(strict=False)
+        self.assertEqual(len(res), 1)
+        app = res[0]
+        self.assertEqual(app["path"], str(self.fresh))
+        self.assertEqual(app["name"], "Fresh.app")
+        self.assertEqual(app["agent"], "Edge")
+        self.assertEqual(app["event_id"], "UUID-FRESH")
+        self.assertEqual(app["flags"], "01c1")
+        self.assertEqual(app["time_epoch"], float(self.q_ts))
+        self.assertEqual(app["quarantine_time"], scan.fmt_ts(self.q_ts))
+        self.assertEqual(app["sig_class"], "developer_id")
+        self.assertEqual(app["signer"], "Example Inc (ABC1234567)")
+        self.assertTrue(app["notarized"])
+        self.assertEqual(app["where_from"], [
+            "https://dl.example.com/fresh.dmg?[query-redacted]",
+            "https://dl.example.com/other.dmg",
+        ])
+        self.assertNotIn("secret123", json.dumps(res))
+        self.assertTrue(any(a == "com.apple.metadata:kMDItemWhereFroms" for _, a in self.attrs_read))
+
+    def test_strict_privacy_skips_where_froms_keeps_metadata(self):
+        res = self._run(strict=True)
+        self.assertEqual(len(res), 1)
+        app = res[0]
+        self.assertEqual(app["where_from"], [])
+        self.assertEqual(app["agent"], "Edge")
+        self.assertEqual(app["sig_class"], "developer_id")
+        self.assertEqual(app["signer"], "Example Inc (ABC1234567)")
+        self.assertFalse(any(a == "com.apple.metadata:kMDItemWhereFroms" for _, a in self.attrs_read))
+        self.assertIn("App WhereFroms download URLs", self.skipped_snapshot)
+
+    def test_btime_fallback_requires_quarantine_xattr(self):
+        unquarantined = self.root / "AppStoreFresh.app"
+        unquarantined.mkdir()
+        older_q_fresh_b = self.root / "OlderDownloadJustInstalled.app"
+        older_q_fresh_b.mkdir()
+        now = time.time()
+        old_q_ts = int(now - 86400 * 30)
+        old_q_raw = f"01c1;{old_q_ts:x};Safari;UUID-OLDQ".encode()
+
+        def fake_getxattr(path, attr, max_bytes=16384):
+            if str(path) == str(older_q_fresh_b) and attr == "com.apple.quarantine":
+                return old_q_raw
+            return None
+
+        def fake_cs(path, light=False):
+            return {"signed": False, "valid": False, "adhoc": False, "authorities": [],
+                    "team_id": None, "notarized": None, "error": "not signed"}
+
+        fresh_inos = {unquarantined.stat().st_ino, older_q_fresh_b.stat().st_ino}
+        with mock.patch.object(scan, "_quarantined_app_roots", return_value=(self.root,)), \
+                mock.patch.object(scan, "safe_getxattr", side_effect=fake_getxattr), \
+                mock.patch.object(scan, "inspect_codesign", side_effect=fake_cs), \
+                mock.patch.object(scan, "birth", side_effect=lambda st: now - 60 if st.st_ino in fresh_inos else 0.0):
+            res = scan.scan_recent_quarantined_apps(now - 3600, now_epoch=now, limit=20)
+        scan.inspect_codesign.cache_clear()
+        names = [a["name"] for a in res]
+        # App without com.apple.quarantine must NOT be misreported as quarantined.
+        self.assertEqual(names, ["OlderDownloadJustInstalled.app"])
+        self.assertEqual(res[0]["agent"], "Safari")
+        self.assertEqual(res[0]["quarantine_time"], scan.fmt_ts(old_q_ts))
+        self.assertEqual(res[0]["time_epoch"], now - 60)
+        self.assertEqual(res[0]["sig_class"], "unsigned")
+
+
+class TestTimelineQuarantine(unittest.TestCase):
+    def test_build_timeline_matches_app_via_quarantine_xattr(self):
+        base = 1700000000.0
+        with tempfile.TemporaryDirectory() as d:
+            app_root = Path(d)
+            app = app_root / "Preserved.app"
+            app.mkdir()
+            # Simulate DMG-preserved old mtime; real btime (now) is outside the 2023 window.
+            os.utime(app, (base - 86400 * 30, base - 86400 * 30))
+            plain = app_root / "plain.txt"
+            plain.write_text("x")
+            os.utime(plain, (base + 120, base + 120))
+            q_raw = f"01c1;{int(base):x};Edge;UUID-TIMELINE".encode()
+
+            def fake_getxattr(path, attr, max_bytes=16384):
+                if str(path) == str(app) and attr == "com.apple.quarantine":
+                    return q_raw
+                return None
+
+            with mock.patch.object(scan, "TIMELINE_ROOTS", ((app_root, 1),)), \
+                    mock.patch.object(scan, "_quarantined_app_roots", return_value=(app_root,)), \
+                    mock.patch.object(scan, "safe_getxattr", side_effect=fake_getxattr), \
+                    mock.patch.object(scan, "query_quarantine", return_value=([], None)):
+                tl = scan.build_timeline(base, 30, "unit", [])
+        evs = tl["filesystem_events"]
+        paths = [e["path"] for e in evs]
+        self.assertIn(str(app), paths)
+        self.assertIn(str(plain), paths)
+        app_ev = next(e for e in evs if e["path"] == str(app))
+        self.assertEqual(app_ev["qtime"], scan.fmt_ts(base))
+        self.assertEqual(app_ev["agent"], "Edge")
+        self.assertEqual(paths[0], str(app))  # sorted by quarantine epoch, before plain.txt
+        self.assertNotIn("qtime", next(e for e in evs if e["path"] == str(plain)))
+
+
+class TestRenderTextContextAndTimeline(unittest.TestCase):
+    def _report(self):
+        return {
+            "meta": {
+                "scan_time": "2026-12-20 12:00:00", "duration_s": 1.0, "hostname": "host",
+                "user": "me", "strict_privacy": False, "since_days": 14,
+                "skipped_tier2": [], "blocked_sensitive_reads": 0,
+            },
+            "baseline": {"info": {
+                "macos": "27.2", "arch": "arm64", "sip": "enabled", "gatekeeper": "enabled",
+                "filevault": "on", "firewall": "enabled", "xprotect": "1", "full_disk_access": True,
+                "is_root": False, "active_system_extensions": [],
+            }},
+            "findings": [],
+            "persistence": {
+                "stats": {"launchd_plists": 0, "empty_stubs": 0, "app_bundled_services": 0,
+                          "privileged_helpers": 0, "rc_files_scanned": 0, "sourced_files_scanned": 0},
+                "recent_persistence": [],
+            },
+            "implants": {"stats": {"home_dot_entries": 0, "staging_entries_scanned": {}}},
+            "processes": {"stats": {"processes": 0, "non_system_executables": 0}},
+            "toolchain": {
+                "stats": {k: 0 for k in ("history_lines", "dev_tools_verified", "dev_tools_expected_adhoc",
+                                         "dev_tools_managed_scripts", "dev_tools_flagged", "agent_hooks",
+                                         "agent_mcp_servers", "agent_config_files", "agent_unpinned_packages")},
+                "history_domains": [], "dev_tools": [], "shadow_notes": [],
+            },
+            "recent_installers": [],
+            "recent_installers_summary": {"total_events": 10, "url_less_count": 3,
+                                          "url_less_by_agent": {"Edge": 3}},
+            "recent_installers_error": None,
+            "recent_quarantined_apps": [
+                {"path": "/Applications/Fresh.app", "name": "Fresh.app",
+                 "quarantine_time": "2026-12-20 10:00:00", "time_epoch": 1.0,
+                 "agent": "Edge", "event_id": "U", "flags": "01c1", "sig_class": "developer_id",
+                 "signer": "Example Inc (ABC1234567)", "notarized": False,
+                 "where_from": ["https://dl.example.com/fresh.dmg"]},
+                {"path": "/Applications/Signed.app", "name": "Signed.app",
+                 "quarantine_time": "2026-12-19 10:00:00", "time_epoch": 0.5,
+                 "agent": "Safari", "event_id": "V", "flags": "0181", "sig_class": "apple",
+                 "signer": "Software Signing", "notarized": True, "where_from": []},
+            ],
+            "timelines": [{
+                "anchor_time": "2026-12-20 10:00:00", "window_minutes": 30, "reason": "unit",
+                "filesystem_events_count": 1,
+                "filesystem_events": [{
+                    "path": "/Applications/Fresh.app", "type": "DIR",
+                    "btime": "2026-11-01 00:00:00", "mtime": "2026-11-01 00:00:00",
+                    "qtime": "2026-12-20 10:00:00", "agent": "Edge",
+                }],
+                "history_commands_count": 0, "history_commands": [],
+                "quarantine_events": [{"time": "2026-12-20 10:00:00", "agent": "Edge", "origin": "", "data": ""}],
+                "quarantine_error": None,
+            }],
+        }
+
+    def test_renders_url_less_summary_recent_apps_and_omitted_urls(self):
+        out = scan.render_text(self._report())
+        self.assertIn("- Installer-type downloads (QuarantineEventsV2, last 14 days): 0", out)
+        self.assertIn("(+ 3 URL-less browser quarantine events: Edge=3 — browser omitted URLs in QuarantineEventsV2)", out)
+        self.assertIn("- Recently quarantined apps (/Applications, last 14 days): 2", out)
+        app_line = next(ln for ln in out.splitlines() if "/Applications/Fresh.app" in ln and "where_from" in ln)
+        self.assertIn("2026-12-20 10:00:00", app_line)
+        self.assertIn("Edge", app_line)
+        self.assertIn("developer_id/Example Inc (ABC1234567)", app_line)
+        self.assertIn(", not notarized", app_line)
+        self.assertIn("where_from: https://dl.example.com/fresh.dmg", app_line)
+        signed_line = next(ln for ln in out.splitlines() if "/Applications/Signed.app" in ln)
+        self.assertNotIn("not notarized", signed_line)
+        self.assertNotIn("where_from", signed_line)
+        self.assertIn("(btime=2026-11-01 00:00:00, mtime=2026-11-01 00:00:00, qtime=2026-12-20 10:00:00 via Edge)", out)
+        self.assertIn("  - 2026-12-20 10:00:00 | Edge | (URL omitted by browser)", out)
 
 
 class TestEndToEnd(unittest.TestCase):

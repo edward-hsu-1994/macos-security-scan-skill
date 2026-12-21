@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import concurrent.futures
+import ctypes
 import datetime
 import fnmatch
 import functools
@@ -76,7 +77,7 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-VERSION = "2.4.0"
+VERSION = "2.4.1"
 
 
 def _resolve_target_user() -> tuple:
@@ -337,6 +338,61 @@ def safe_query_sqlite(path: Any, sql: str, params: tuple) -> list:
         return conn.execute(sql, params).fetchall()
     finally:
         conn.close()
+
+XATTR_NOFOLLOW = 0x0001
+_LIBC_GETXATTR: Any = None
+_LIBC_GETXATTR_LOADED = False
+
+
+def _get_libc_getxattr() -> Any:
+    """Lazily resolve macOS libc getxattr; returns None on non-darwin or failure."""
+    global _LIBC_GETXATTR, _LIBC_GETXATTR_LOADED
+    if _LIBC_GETXATTR_LOADED:
+        return _LIBC_GETXATTR
+    _LIBC_GETXATTR_LOADED = True
+    if sys.platform != "darwin":
+        return None
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        fn = libc.getxattr
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p,
+                       ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+        fn.restype = ctypes.c_ssize_t
+        _LIBC_GETXATTR = fn
+    except Exception:
+        _LIBC_GETXATTR = None
+    return _LIBC_GETXATTR
+
+
+def safe_getxattr(path: Any, attr: str, max_bytes: int = 16384) -> Any:
+    """Read a macOS extended attribute without following symlinks (never for sensitive paths)."""
+    try:
+        _guard(path)
+    except SensitiveReadBlocked:
+        return None
+    if sys.platform != "darwin":
+        return None
+    fn = _get_libc_getxattr()
+    if fn is None:
+        return None
+    try:
+        bpath = os.fsencode(str(path))
+        battr = str(attr).encode("utf-8")
+    except (TypeError, ValueError):
+        return None
+    try:
+        size = fn(bpath, battr, None, 0, 0, XATTR_NOFOLLOW)
+        if size < 0 or size > max_bytes:
+            return None
+        if size == 0:
+            return b""
+        buf = ctypes.create_string_buffer(size)
+        n = fn(bpath, battr, buf, size, 0, XATTR_NOFOLLOW)
+        if n < 0 or n > max_bytes:
+            return None
+        return bytes(buf.raw[:n])
+    except Exception:
+        return None
 
 
 # ===========================================================================
@@ -3241,6 +3297,164 @@ CD_OFFSET = 978307200.0  # Core Data epoch (2001-01-01 UTC)
 INSTALLER_EXT_RE = re.compile(r"\.(?:dmg|pkg|mpkg|zip|app|command|terminal|sh|scpt|iso)(?:$|[?#])", re.I)
 
 
+def parse_quarantine_xattr(raw: Any) -> Any:
+    """Parse `flags;hex_epoch;agent;uuid` from com.apple.quarantine. Returns None if malformed."""
+    if not raw:
+        return None
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            text = bytes(raw).decode("utf-8", errors="replace")
+        except Exception:
+            return None
+    else:
+        text = str(raw)
+    text = text.strip("\x00 \t\r\n")
+    parts = text.split(";")
+    if len(parts) != 4:
+        return None
+    flags, hex_ts, agent, event_id = (p.strip() for p in parts)
+    if not flags or not hex_ts:
+        return None
+    try:
+        ts = float(int(hex_ts, 16))
+    except ValueError:
+        return None
+    return {
+        "flags": flags,
+        "time_epoch": ts,
+        "time": fmt_ts(ts),
+        "agent": agent,
+        "event_id": event_id,
+    }
+
+
+def parse_where_froms_xattr(raw: Any) -> list:
+    """Parse binary plist kMDItemWhereFroms into redacted, deduplicated URLs (max 4)."""
+    if not raw:
+        return []
+    try:
+        data = plistlib.loads(bytes(raw))
+    except Exception:
+        return []
+    if isinstance(data, str):
+        items = [data]
+    elif isinstance(data, (list, tuple)):
+        items = data
+    else:
+        return []
+    out: list = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if not text:
+            continue
+        sanitized = redact_url(text)
+        if sanitized and sanitized not in out:
+            out.append(sanitized)
+        if len(out) >= 4:
+            break
+    return out
+
+
+def query_quarantine_summary(start: float, end: float, limit: int = 15) -> tuple:
+    """Return (installers, summary, err); summary accounts for browser rows with omitted URLs."""
+    empty_summary = {"total_events": 0, "url_less_count": 0, "url_less_by_agent": {}}
+    if STRICT_PRIVACY:
+        _record_skipped_tier2("QuarantineEventsV2 download history")
+        return [], dict(empty_summary), "skipped in strict-privacy mode"
+    if not QDB.exists():
+        return [], dict(empty_summary), "QuarantineEventsV2 not found"
+    try:
+        rows = safe_query_sqlite(
+            QDB,
+            "SELECT LSQuarantineEventIdentifier, LSQuarantineTimeStamp, LSQuarantineAgentName, "
+            "LSQuarantineOriginURLString, LSQuarantineDataURLString "
+            "FROM LSQuarantineEvent WHERE LSQuarantineTimeStamp BETWEEN ? AND ? "
+            "ORDER BY LSQuarantineTimeStamp DESC LIMIT ?",
+            (start - CD_OFFSET, end - CD_OFFSET, 5000),
+        )
+    except Exception as exc:
+        return [], dict(empty_summary), str(exc)[:200]
+    installers: list = []
+    summary = {"total_events": len(rows), "url_less_count": 0, "url_less_by_agent": {}}
+    for event_id, ts, agent, origin, data_url in rows:
+        url_less = not origin and not data_url
+        if url_less:
+            summary["url_less_count"] += 1
+            key = str(agent) if agent else "unknown"
+            summary["url_less_by_agent"][key] = summary["url_less_by_agent"].get(key, 0) + 1
+            continue
+        if not (INSTALLER_EXT_RE.search(str(data_url or "")) or INSTALLER_EXT_RE.search(str(origin or ""))):
+            continue
+        if len(installers) < limit:
+            installers.append({
+                "time": fmt_ts(ts + CD_OFFSET) if ts is not None else "N/A",
+                "agent": agent,
+                "origin": redact_url(origin),
+                "data": redact_url(data_url),
+                "event_id": event_id,
+                "url_omitted": False,
+            })
+    return installers, summary, None
+
+
+def _quarantined_app_roots() -> tuple:
+    return (Path("/Applications"), Path("/Applications/Setapp"), HOME / "Applications")
+
+
+def scan_recent_quarantined_apps(since_epoch: float, now_epoch: Any = None, limit: int = 20) -> list:
+    """Find recently quarantined apps in standard install locations via zero-TCC xattr metadata."""
+    now = time.time() if now_epoch is None else float(now_epoch)
+    out: list = []
+    for root in _quarantined_app_roots():
+        try:
+            with os.scandir(root) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for e in entries:
+            if not e.name.endswith(".app"):
+                continue
+            try:
+                if not e.is_dir(follow_symlinks=False):
+                    continue
+                bt = birth(e.stat(follow_symlinks=False))
+            except OSError:
+                continue
+            q = parse_quarantine_xattr(safe_getxattr(e.path, "com.apple.quarantine"))
+            if not q:
+                continue
+            q_hit = since_epoch <= q["time_epoch"] <= now + 60
+            b_hit = bt is not None and since_epoch <= bt <= now + 60
+            if not q_hit and not b_hit:
+                continue
+            time_epoch = q["time_epoch"] if q_hit else float(bt)
+            cs = inspect_codesign(str(e.path))
+            if STRICT_PRIVACY:
+                where_from: list = []
+            else:
+                where_from = parse_where_froms_xattr(
+                    safe_getxattr(e.path, "com.apple.metadata:kMDItemWhereFroms"))
+            out.append({
+                "path": str(e.path),
+                "name": e.name,
+                "quarantine_time": q["time"],
+                "time_epoch": time_epoch,
+                "agent": q["agent"],
+                "event_id": q["event_id"],
+                "flags": q["flags"],
+                "sig_class": sig_class(cs),
+                "signer": signer_label(cs),
+                "notarized": cs.get("notarized"),
+                "where_from": where_from,
+            })
+    out.sort(key=lambda a: a["time_epoch"], reverse=True)
+    if STRICT_PRIVACY and out:
+        _record_skipped_tier2("App WhereFroms download URLs")
+    return out[:limit]
+
+
 def query_quarantine(start: float, end: float, installers_only: bool = False, limit: int = 200) -> tuple:
     if STRICT_PRIVACY:
         _record_skipped_tier2("QuarantineEventsV2 download history")
@@ -3286,6 +3500,7 @@ def build_timeline(anchor: float, window_minutes: int, reason: str, timed_histor
     start, end = anchor - window_minutes * 60, anchor + window_minutes * 60
     events: list = []
     seen: set = set()
+    app_roots = {str(p) for p in _quarantined_app_roots()}
 
     def scan_dir(base: Path, max_depth: int, depth: int = 0) -> None:
         if depth > max_depth or not base.is_dir():
@@ -3302,11 +3517,25 @@ def build_timeline(anchor: float, window_minutes: int, reason: str, timed_histor
                     bt = birth(st)
                     hit_b = bt is not None and start <= bt <= end
                     hit_m = start <= st.st_mtime <= end
-                    if hit_b or hit_m:
+                    q = None
+                    hit_q = False
+                    if e.name.endswith(".app") and os.path.dirname(e.path) in app_roots:
+                        try:
+                            is_app_dir = e.is_dir(follow_symlinks=False)
+                        except OSError:
+                            is_app_dir = False
+                        if is_app_dir:
+                            q = parse_quarantine_xattr(safe_getxattr(e.path, "com.apple.quarantine"))
+                            hit_q = bool(q and start <= q["time_epoch"] <= end)
+                    if hit_b or hit_m or hit_q:
                         seen.add(e.path)
-                        events.append({"path": e.path, "type": "DIR" if e.is_dir(follow_symlinks=False) else "FILE",
-                                       "btime": fmt_ts(bt), "mtime": fmt_ts(st.st_mtime),
-                                       "_ts": bt if hit_b and bt is not None else st.st_mtime})
+                        ev = {"path": e.path, "type": "DIR" if e.is_dir(follow_symlinks=False) else "FILE",
+                              "btime": fmt_ts(bt), "mtime": fmt_ts(st.st_mtime),
+                              "_ts": q["time_epoch"] if hit_q else (bt if hit_b and bt is not None else st.st_mtime)}
+                        if hit_q:
+                            ev["qtime"] = q["time"]
+                            ev["agent"] = q["agent"]
+                        events.append(ev)
                     if depth < max_depth and e.is_dir(follow_symlinks=False) and \
                             e.name not in (".git", "node_modules", ".Trash", "Caches", "Logs"):
                         scan_dir(Path(e.path), max_depth, depth + 1)
@@ -3552,10 +3781,30 @@ def render_text(report: dict, verbose: bool = False) -> str:
     for r in rp[:15]:
         L.append(f"  - {r['btime']} `{r['path']}` signer={r.get('signer')}")
     ri = report["recent_installers"]
-    L.append(f"- Installer-type downloads (QuarantineEventsV2, last {meta['since_days']} days): {len(ri)}"
-             + (f" (error: {report['recent_installers_error']})" if report.get("recent_installers_error") else ""))
+    ris = report.get("recent_installers_summary") or {}
+    ri_line = (f"- Installer-type downloads (QuarantineEventsV2, last {meta['since_days']} days): {len(ri)}"
+               + (f" (error: {report['recent_installers_error']})" if report.get("recent_installers_error") else ""))
+    if ris.get("url_less_count", 0) > 0:
+        by_agent = ris.get("url_less_by_agent") or {}
+        agent_bits = ", ".join(f"{k}={v}" for k, v in sorted(by_agent.items(), key=lambda kv: (-kv[1], kv[0])))
+        ri_line += (f" (+ {ris['url_less_count']} URL-less browser quarantine events: {agent_bits}"
+                    " — browser omitted URLs in QuarantineEventsV2)")
+    L.append(ri_line)
     for q in ri[:12]:
-        L.append(f"  - {q['time']} | {q['agent']} | origin={q['origin']} | data={q['data']}")
+        if not q.get("origin") and not q.get("data"):
+            L.append(f"  - {q['time']} | {q['agent']} | (URL omitted by browser)")
+        else:
+            L.append(f"  - {q['time']} | {q['agent']} | origin={q['origin']} | data={q['data']}")
+    rqa = report.get("recent_quarantined_apps") or []
+    L.append(f"- Recently quarantined apps (/Applications, last {meta['since_days']} days): {len(rqa)}")
+    for a in rqa[:15]:
+        line = (f"  - {a.get('quarantine_time', 'N/A')} `{a.get('path', '')}` | {a.get('agent') or 'unknown'}"
+                f" | {a.get('sig_class') or 'unknown'}/{a.get('signer') or 'unknown'}")
+        if a.get("notarized") is False:
+            line += ", not notarized"
+        if a.get("where_from"):
+            line += f" | where_from: {', '.join(a['where_from'])}"
+        L.append(line)
     L.append(f"- Install domains seen in flagged history: {', '.join(report['toolchain']['history_domains']) or 'none'}")
     tools = report["toolchain"]["dev_tools"]
     verified = [f"{r['tool']}({r.get('signer')}{'' if r.get('notarized') is not False else ', not notarized'})"
@@ -3577,14 +3826,20 @@ def render_text(report: dict, verbose: bool = False) -> str:
         L.append(f"### Anchor {tl['anchor_time']} (±{tl['window_minutes']}m) — {tl['reason']}")
         L.append(f"- Filesystem events: {tl['filesystem_events_count']}" + (" (first 80)" if tl["filesystem_events_count"] > 80 else ""))
         for ev in tl["filesystem_events"]:
-            L.append(f"  - [{ev['type']}] `{ev['path']}` (btime={ev['btime']}, mtime={ev['mtime']})")
+            extra = ""
+            if ev.get("qtime"):
+                extra = f", qtime={ev['qtime']} via {ev.get('agent') or 'unknown'}"
+            L.append(f"  - [{ev['type']}] `{ev['path']}` (btime={ev['btime']}, mtime={ev['mtime']}{extra})")
         L.append(f"- Shell commands in window: {tl['history_commands_count']}")
         for c in tl["history_commands"]:
             L.append(f"  - {c['time']} `{c['command']}`")
         L.append(f"- QuarantineEventsV2 downloads: {len(tl['quarantine_events'])}"
                  + (f" (error: {tl['quarantine_error']})" if tl.get("quarantine_error") else ""))
         for q in tl["quarantine_events"]:
-            L.append(f"  - {q['time']} | {q['agent']} | origin={q['origin']} | data={q['data']}")
+            if not q.get("origin") and not q.get("data"):
+                L.append(f"  - {q['time']} | {q['agent']} | (URL omitted by browser)")
+            else:
+                L.append(f"  - {q['time']} | {q['agent']} | origin={q['origin']} | data={q['data']}")
 
     if report.get("packages"):
         pk = report["packages"]
@@ -3828,7 +4083,9 @@ def build_report(args: argparse.Namespace) -> dict:
         for ts, reason in select_auto_anchors(findings):
             timelines.append(build_timeline(ts, args.window, reason, timed))
 
-    recent_inst, recent_err = query_quarantine(since_epoch, time.time() + 60, installers_only=True, limit=15)
+    now_epoch = time.time()
+    recent_inst, recent_summary, recent_err = query_quarantine_summary(since_epoch, now_epoch + 60, limit=15)
+    recent_quarantined_apps = scan_recent_quarantined_apps(since_epoch, now_epoch=now_epoch)
 
     meta_dict: dict = {
         "version": VERSION, "scan_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -3852,7 +4109,9 @@ def build_report(args: argparse.Namespace) -> dict:
         "toolchain": res["toolchain"],
         "timelines": timelines,
         "recent_installers": recent_inst,
+        "recent_installers_summary": recent_summary,
         "recent_installers_error": recent_err,
+        "recent_quarantined_apps": recent_quarantined_apps,
     }
     if isinstance(pkg_res, dict) and isinstance(pkg_res.get("report"), dict):
         report_dict["packages"] = pkg_res["report"]

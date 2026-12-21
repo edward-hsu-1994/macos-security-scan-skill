@@ -174,7 +174,10 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
   configs (including interpreter-run hook scripts, local Mach-O binaries,
   plaintext remote `http://` MCP URLs, and unpinned `npx`/`uvx` packages).
 - **5. Timeline & QuarantineEventsV2**: Recent (14-day) persistence & installer
-  download context, plus automatic `±30m` filesystem + shell history +
+  download context — including URL-less browser quarantine events accounted by
+  agent and recently quarantined `/Applications` app bundles correlated via
+  zero-TCC `com.apple.quarantine` xattr metadata (with redacted `WhereFroms` in
+  standard mode) — plus automatic `±30m` filesystem + shell history +
   `QuarantineEventsV2` timeline around any `HIGH` finding with a timestamp
   (avoiding `~/Downloads` directory scans that would trigger macOS TCC popups).
 - **6. Optional Local Package Inventory, CVE & Update Audit (`--packages`)**:
