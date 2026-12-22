@@ -17,6 +17,9 @@
 
 A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v2.6.1`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers), developer / AI-agent supply-chain tampering, and installed AI Agent Skills (scripts, binaries, symlinks, `SKILL.md`). A bare `python3 scripts/scan.py` runs the **full scan in one pass**: deep strict `codesign` verification of running `/Applications` processes (`--deep`), local package inventory with CVE/update auditing (`--packages`), and GitHub repository provenance/star checks for installed skills (`--check-skill-repos`) are all enabled by default; opt out with `--no-deep`, `--no-packages`, or `--no-skill-repos`, or keep everything local with `--offline` / `--strict-privacy`.
 
+> [!WARNING]
+> **Verify trust before installing any Skill.** Always confirm that a Skill comes from a trusted source before installing or enabling it—including this repository. You can also ask your AI assistant to review its `SKILL.md` and bundled scripts read-only beforehand to inspect what commands it runs and verify there is no unexpected behavior.
+
 ## Why a Script + Skill?
 
 Most steps in a macOS security triage are deterministic. Running them in a parallelized Python 3.8+ standard-library script before handing structured findings to the AI agent:
@@ -145,9 +148,6 @@ python3 -m unittest discover -s tests -v
 ```
 
 ## Global Installation
-
-> [!IMPORTANT]
-> **Verify trust before installing any Skill.** Always confirm that a Skill comes from a trusted source before installing or enabling it—including this repository. You can also ask your AI assistant to review its `SKILL.md` and bundled scripts read-only beforehand to inspect what commands it runs and verify there is no unexpected behavior.
 
 Works in any AI client that supports the `SKILL.md` convention. Symlink this repository into your client's global skills directory:
 

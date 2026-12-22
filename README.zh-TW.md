@@ -17,6 +17,9 @@
 
 一套只讀、嚴格防洩密的 AI Agent Skill 與獨立 CLI 初篩腳本（`v2.6.1`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）、開發者與 AI Agent 工具鏈的供應鏈竄改風險，以及已安裝的 AI Agent Skills（腳本、二進位檔、符號連結與 `SKILL.md`）。直接執行 `python3 scripts/scan.py` 即預設**一次完成完整掃描**：對執行中的 `/Applications` 進程執行嚴格 `codesign` 驗證（`--deep`）、本機套件盤點與 CVE／更新稽核（`--packages`），以及已安裝 Skill 的 GitHub 儲存庫來源與星數稽核（`--check-skill-repos`）皆預設啟用；可用 `--no-deep`、`--no-packages`、`--no-skill-repos` 個別停用，或以 `--offline`／`--strict-privacy` 維持全本機零對外連線。
 
+> [!WARNING]
+> **安裝任何 Skill 前，請務必確認來源受信任。** 在安裝或啟用任何第三方 Skill（包含本儲存庫）之前，請先確認其來源可靠；你也可以先請 AI 協助以唯讀方式預先檢視該 Skill 的 `SKILL.md` 與附帶腳本，確認其執行行為與權限邊界無異常後再安裝使用。
+
 ## 為什麼採用「腳本 + Skill」架構？
 
 macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行化的 Python 3.8+ 標準函式庫腳本完成證據收集與分級，再交由 AI Agent 進行綜合研判，可以帶來三大優勢：
@@ -145,9 +148,6 @@ python3 -m unittest discover -s tests -v
 ```
 
 ## 全域安裝
-
-> [!IMPORTANT]
-> **安裝任何 Skill 前，請務必確認來源受信任。** 在安裝或啟用任何第三方 Skill（包含本儲存庫）之前，請先確認其來源可靠；你也可以先請 AI 協助以唯讀方式預先檢視該 Skill 的 `SKILL.md` 與附帶腳本，確認其執行行為與權限邊界無異常後再安裝使用。
 
 適用於任何支援 `SKILL.md` 規範的 AI 客戶端，將此 Repository 以符號連結方式掛載至對應的全域 Skills 目錄即可：
 
