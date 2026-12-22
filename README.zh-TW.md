@@ -15,7 +15,7 @@
 
 ---
 
-一套只讀、嚴格防洩密的 AI Agent Skill 與獨立 CLI 初篩腳本（`v2.4`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）、開發者與 AI Agent 工具鏈的供應鏈竄改風險，以及選用的本機套件漏洞（CVE）與更新健檢（`--packages`）。
+一套只讀、嚴格防洩密的 AI Agent Skill 與獨立 CLI 初篩腳本（`v2.5`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）、開發者與 AI Agent 工具鏈的供應鏈竄改風險、已安裝的 AI Agent Skills（腳本、二進位檔、符號連結與 `SKILL.md`）、選用的本機套件漏洞（CVE）與更新健檢（`--packages`），以及選用的已安裝 Skill GitHub 儲存庫來源與星數稽核（`--check-skill-repos`）。
 
 ## 為什麼採用「腳本 + Skill」架構？
 
@@ -27,7 +27,7 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
 
 ## 零機密外洩隱私架構
 
-[`scripts/scan.py`](./scripts/scan.py) 與 [`scripts/packages.py`](./scripts/packages.py) 中所有檔案讀取行為皆受 AST 靜態測試（`TestSourceAudit`）強制規範，僅允許透過五個受保護的讀取函式進行（且 AST 強制驗證 `scan.py` 零網路模組 import）：
+[`scripts/scan.py`](./scripts/scan.py)、[`scripts/packages.py`](./scripts/packages.py) 與 [`scripts/skill_repos.py`](./scripts/skill_repos.py) 中所有檔案讀取行為皆受 AST 靜態測試（`TestSourceAudit`）強制規範，僅允許透過五個受保護的讀取函式進行（且 AST 強制驗證 `scan.py` 零網路模組 import；`packages.py` 與 `skill_repos.py` 皆零直接檔案開啟）：
 
 1. **Tier 1 — 憑證儲存區（永不開啟內容，防 Symlink 與 APFS 大小寫繞過）**
    `is_sensitive_path()` 會先解析符號連結並統一做大小寫正規化（防護 case-insensitive APFS 繞過），全面阻擋對以下路徑呼叫 `open()`：SSH、AWS、GPG、kube、Docker、Azure、gcloud、GitHub CLI、1Password/op、各類雲端 CLI（`doctl`、`fly`、`wrangler`、`vercel`、`netlify`、`supabase`、`stripe`、`ngrok`、`rclone`）、Keychains、Cookies、Safari/Chrome/Brave/Edge/Arc/Firefox 瀏覽器 Profile、密碼管理器、加密貨幣錢包、`.env*`、`.netrc`、`.npmrc`、`.pypirc`、`.git-credentials`、`.boto`、`.s3cfg`、`auth.json`、`*credentials*`、`*secret*`、`.pass`、`.username`、`*.pem`、`*.key`、`*.p12`、`*.kdbx` 與 `/etc/kcpassword`。一律僅檢視 `lstat` 檔案屬性（metadata）。
@@ -39,6 +39,8 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
    絕不呼叫 `env`、`printenv`、`security find-*`、`sfltool` 或大範圍 `defaults read`，對備援套件 CLI 強制注入 `/dev/null` 設定路徑以避免讀取 `~/.npmrc` / `~/.pypirc`，且所有子進程皆綁定 `stdin=/dev/null`。
 5. **選用的白名單 HTTPS 套件查詢邊界（`--packages`）**
    預設掃描維持 **100% 離線零網路連線**。僅在明確指定 `--packages`（且未加 `--offline` 或 `--strict-privacy`）時，`scripts/packages.py` 才會連線至受 AST 強制限制的 HTTPS 白名單主機（`api.osv.dev`、`formulae.brew.sh`、`pypi.org`、`registry.npmjs.org`、`crates.io`、`rubygems.org`、`proxy.golang.org`），且僅傳送 `(ecosystem, package_name, version)`，絕不外送路徑、帳號、主機名稱或設定檔。若同時指定 `--strict-privacy --packages`，將自動強制切換為純本機離線盤點。
+6. **選用的 GitHub 儲存庫來源查詢邊界（`--check-skill-repos`）**
+   本機 Skill 來源資訊（`.git/config`、Skill lockfile、`package.json`、`SKILL.md` frontmatter）全程離線擷取且不碰任何機密。僅在明確指定 `--check-skill-repos`（且未加 `--offline` 或 `--strict-privacy`）時，`scripts/skill_repos.py` 才會送出未認證的 `GET https://api.github.com/repos/{owner}/{repo}` 請求：受 AST 強制限制的精確主機白名單（僅 `api.github.com`，轉址亦同）、零 Token（絕不讀取 `GITHUB_TOKEN` 或 `~/.config/gh`）、不送 `Authorization` 標頭、8 秒逾時與 512 KiB 回應上限。搭配 `--strict-privacy` 或 `--offline` 時零網路呼叫。
 
 ## 跨 macOS 環境通用性
 
@@ -56,9 +58,10 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
 | **1. 持久化常駐機制** | LaunchDaemons 與 LaunchAgents（隱藏 plist、非 root 可寫入權限、`DYLD_*` 注入、`ProgramArguments`、`open`/`nohup`/`arch` 跳板啟動器、無 shebang 腳本、冒充 Apple 名稱、啟動腳本 `exec` 目標簽章驗證、安全的 `launchctl` 狀態摘要與無對應 plist 執行中 job 交叉比對）、App 內建 `SMAppService` 簽章驗證與 LoginItems、`PrivilegedHelperTools`、`SecurityAgentPlugins`、系統級瀏覽器 External Extensions、LoginHook/LogoutHook、StartupItems、`crontab`、使用者與系統 Shell 啟動檔（含 `$ZDOTDIR`、Fish `conf.d` 與條件式 `source`） |
 | **2. 植入物與暫存外傳區** | 家目錄 `~` 已知竊密木馬檔名（僅看 metadata）、隱藏可執行檔與可疑符號連結、`~/Library` 與 `~/Library/Application Support` 頂層執行檔與隱藏子目錄、遞迴掃描 `/private/tmp`、`/private/var/tmp`、`/Users/Shared` 與個人 `$TMPDIR`（含偵測被複製待外傳的 `Login Data`、`Cookies`、`key4.db`、`wallet.dat` 等檔案） |
 | **3. 執行中進程（Runtime）** | 從暫存區、`/Users/Shared`、掛載 DMG（`/Volumes/*`）或隱藏目錄執行且無信任簽章的進程（含執行後已自磁碟刪除的無檔進程）、未受信任的 TCP 監聽進程（`lsof`）、支援 `--deep` 嚴格驗證執行中 `/Applications` App 簽章；即時偵測 `osascript` 假密碼視窗或 Apple Notes／Shell 外傳、`dscl -authonly` 驗密、`curl` 壓縮檔／stdin 上傳、反向 Shell、Keychain 傾印指令 |
-| **4. 開發工具與 AI Agent** | 含時間戳的 `zsh` / `bash` / `fish` 指令歷史（ClickFix `pbpaste \| sh`、`base64 -d \| sh`、反向 Shell、解除隔離屬性、`curl \| sh`）、`$PATH` 與 `/etc/paths.d/*` 衛生及關鍵指令劫持偵測（含非登入環境未載入的使用者 bin 目錄）、開發工具 `codesign` + 公證驗證 + Homebrew `INSTALL_RECEIPT.json` 驗證 + 未受管 Script Wrapper、Python `site-packages/*.pth` 啟動載入檢查、Git 全域 hooks / `fsmonitor` / credential helper，以及 Claude / Codex / Cursor / Gemini / Antigravity / Zed / Continue / VS Code 的 hooks 與 MCP 設定（含直譯器腳本、本機 Mach-O 簽章、明文遠端 `http://` MCP 與未鎖定版本 `npx`/`uvx`） |
+| **4. 開發工具與 AI Agent** | 含時間戳的 `zsh` / `bash` / `fish` 指令歷史（ClickFix `pbpaste \| sh`、`base64 -d \| sh`、反向 Shell、解除隔離屬性、`curl \| sh`）、`$PATH` 與 `/etc/paths.d/*` 衛生及關鍵指令劫持偵測（含非登入環境未載入的使用者 bin 目錄）、開發工具 `codesign` + 公證驗證 + Homebrew `INSTALL_RECEIPT.json` 驗證 + 未受管 Script Wrapper、Python `site-packages/*.pth` 啟動載入檢查、Git 全域 hooks / `fsmonitor` / credential helper、Claude / Codex / Cursor / Gemini / Antigravity / Zed / Continue / VS Code 的 hooks 與 MCP 設定（含直譯器腳本、本機 Mach-O 簽章、明文遠端 `http://` MCP 與未鎖定版本 `npx`/`uvx`），以及已安裝的 **AI Agent Skills**：自動掃描標準 Agent／Plugin 目錄與可重複指定的 `--skill-dir <path>`（以 `realpath` 去重）；靜態稽核 Skill 腳本（下載即執行、混淆執行、憑證／Keychain 存取、常駐／設定竄改、網路外傳、明文 HTTP）、未受信任 Mach-O 二進位檔、高風險符號連結、`SKILL.md` 隱藏 Unicode／bidi、危險指令與提示詞注入線索；並離線擷取 `.git/config`、lockfile、`package.json` 與 frontmatter 內的 GitHub 來源（掃描器自身儲存庫排除腳本／文件誤報） |
 | **5. 時間軸與下載紀錄** | 預設整理近 14 天新增常駐項與安裝包下載來源（`QuarantineEventsV2`，含無 URL 瀏覽器隔離事件統計），並透過零 TCC 的 `/Applications` `com.apple.quarantine` 擴充屬性中繼資料辨識近期隔離的 App（標準模式附去識別化 `WhereFroms`）；發現 `HIGH` 異常時自動展開 `±30 分鐘` 檔案建立、指令紀錄與下載來源關聯時間軸（亦可手動指定 `--around` 或 `--file`） |
 | **6. 本機套件漏洞與更新健檢（`--packages`，選用）** | 唯讀盤點 Homebrew（Cellar 與 Caskroom，支援雙架構）、macOS `softwareupdate` 與 `/Applications` / `mas`、Python 全域（`pip`、`pipx`、`uv tool`）、Node 全域（`npm`、`pnpm`、`bun`）、Rust（`cargo`）、Go（`go version -m` 與 `stdlib`）、MacPorts、Conda 與 RubyGems；透過 OSV.dev 批次查詢已知 CVE（內建純標準庫 CVSS v3 計分）、檢查 Homebrew `deprecated`/`disabled` 狀態（並誠實標註 OSV.dev 未完整收錄 Homebrew CVE）以及可更新版本 |
+| **7. 已安裝 Agent Skills 與 GitHub 來源稽核（`--check-skill-repos`，選用）** | 去重掃描 16 個標準 macOS 全域 Skill 目錄、Plugin 內嵌 Skill 目錄（`~/.claude/plugins`、`~/.gemini/config/plugins`、`~/.codex/plugins`）與可重複指定的 `--skill-dir`；離線來源優先序（`.git/config` → Skill lockfile → `package.json` → `SKILL.md` frontmatter → `builtin`/`local_only`）；選用未認證 `api.github.com` 查詢並回報星數信任分級（`>=500` 高、`50–499` 中、`10–49` 低、`<10` 極低）、`archived`、`disabled`、404 不存在、轉移、建立天數，以及低信任且有靜態腳本／`SKILL.md` 發現時升級警示 |
 
 ## 報告呈現與可選 Host UI
 
@@ -82,10 +85,12 @@ macos-security-scan-skill/
 ├── report-example.html       # 匿名化內嵌 HTML 報告版型範例
 ├── scripts/
 │   ├── scan.py               # 只讀離線 macOS 資安初篩主腳本（僅依賴 Python 3.8+ 標準庫）
-│   └── packages.py           # 選用載入的 --packages 本機套件盤點、OSV.dev 漏洞與更新檢查模組
+│   ├── packages.py           # 選用載入的 --packages 本機套件盤點、OSV.dev 漏洞與更新檢查模組
+│   └── skill_repos.py        # 選用載入的 --check-skill-repos GitHub 來源與星數稽核模組（僅 api.github.com）
 ├── tests/
-│   ├── test_scan.py          # 單元測試與 AST 檔案讀取／離線網路邊界隱私稽核
-│   └── test_packages.py      # 全離線 Mock 套件盤點、CVSS v3、OSV 與更新檢查單元測試
+│   ├── test_scan.py          # 單元測試與 AST 檔案讀取／離線網路邊界隱私稽核（含 Agent Skills）
+│   ├── test_packages.py      # 全離線 Mock 套件盤點、CVSS v3、OSV 與更新檢查單元測試
+│   └── test_skill_repos.py   # 全離線 Mock GitHub 白名單、星數分級、狀態與本機來源檢查單元測試
 ├── LICENSE                   # MIT 授權條款
 ├── README.md                 # 英文版說明文件
 └── README.zh-TW.md           # 繁體中文版說明文件
@@ -117,6 +122,13 @@ python3 scripts/scan.py --packages
 
 # 純離線本機套件盤點（零對外網路連線）
 python3 scripts/scan.py --packages --offline
+
+# 稽核已安裝 AI Agent Skills，並啟用 GitHub 來源／星數檢查
+python3 scripts/scan.py --check-skill-repos
+
+# 加入額外的執行環境／工作區 Skill 目錄（可重複指定）並保持 GitHub 查詢離線
+python3 scripts/scan.py --skill-dir ./workspace/.agents/skills --check-skill-repos --offline
+python3 scripts/scan.py --skill-dir ~/.claude/skills --strict-privacy --check-skill-repos
 
 # 擴大近期常駐項與下載紀錄的檢視區間（預設 14 天）
 python3 scripts/scan.py --since-days 30

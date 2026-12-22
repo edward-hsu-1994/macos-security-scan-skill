@@ -6,10 +6,14 @@ description: >-
   malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers),
   suspicious LaunchDaemons/LaunchAgents, app login items, running processes from
   temp/DMG/hidden paths, hidden implants, exfil staging, PATH hijacking,
-  tampered developer or AI-agent toolchains, and optional installed-package CVE /
-  update audits (`--packages`). Use when the user asks to audit Mac security,
-  check for infostealers/malware, inspect installed package vulnerabilities or
-  outdated tools, or investigate a suspected compromise.
+  tampered developer or AI-agent toolchains, installed Agent Skills static auditing
+  (scripts, Mach-O binaries, sensitive symlinks, SKILL.md high-risk cues),
+  optional installed-package CVE / update audits (`--packages`), and
+  opt-in GitHub repository provenance/star checks for installed Agent Skills
+  (`--check-skill-repos`, `--skill-dir`). Use when the user asks to audit Mac
+  security, check for infostealers/malware, inspect installed package
+  vulnerabilities or outdated tools, audit installed AI Agent Skills or their
+  GitHub repository health/stars, or investigate a suspected compromise.
 ---
 
 # macOS Execution Environment Security Scan
@@ -127,6 +131,26 @@ done)
 files, process arguments, git config, AI configs, or `QuarantineEventsV2`
 download history, append `--strict-privacy`.)*
 
+**Extra skill directories (`--skill-dir`)**: The script automatically discovers
+installed Agent Skills across standard macOS global/plugin skill directories
+(`~/.agents/skills`, `~/.claude/skills`, `~/.gemini/skills`,
+`~/.codex/skills`, `~/.cursor/skills`, `~/.omp/agent/skills`, etc., plus
+`~/.claude/plugins`, `~/.gemini/config/plugins`, `~/.codex/plugins`). When the
+host or workspace exposes additional skill directories known from runtime
+context (for example a workspace `.agents/skills` or `.claude/skills`, or a
+host's builtin/custom skills folder), pass each one with the repeatable
+`--skill-dir <path>` flag (parent directory of multiple skills, or a single
+directory containing `SKILL.md`).
+
+**GitHub provenance & star checks (`--check-skill-repos`)**: Pass
+`--check-skill-repos` when auditing installed Agent Skills or when the user asks
+to check skill safety, skill provenance, or GitHub repository health/stars. It
+queries `https://api.github.com/repos/{owner}/{repo}` unauthenticated with zero
+tokens (never `GITHUB_TOKEN` or `~/.config/gh`) and reports stars/trust tier,
+archived, disabled, 404/not-found, and transferred repositories. It is
+automatically disabled offline under `--strict-privacy` or `--offline` (offline
+runs still report local provenance and static findings).
+
 What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
 - **0. Baseline, Network & Coverage**: SIP, Gatekeeper, FileVault, Application
   Firewall, XProtect version (with legacy path fallback), Full Disk Access
@@ -169,10 +193,22 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
   Apple Silicon & Intel Homebrew (`INSTALL_RECEIPT.json`), MacPorts, Conda, Nix,
   `uv`, `cargo`, `go` (accounting for unsigned `x86_64` vs. ad-hoc `arm64`
   builds) + unmanaged script wrapper detection, Python `site-packages/*.pth`
-  startup code execution audit, CLT-safe Git config/hook audit, and Claude /
+  startup code execution audit, CLT-safe Git config/hook audit, Claude /
   Codex / Cursor / Gemini / Antigravity / Zed / Continue / VS Code hooks & MCP
   configs (including interpreter-run hook scripts, local Mach-O binaries,
-  plaintext remote `http://` MCP URLs, and unpinned `npx`/`uvx` packages).
+  plaintext remote `http://` MCP URLs, and unpinned `npx`/`uvx` packages), and
+  installed **AI Agent Skills** discovered under standard macOS agent/plugin
+  skill directories plus repeatable `--skill-dir <path>` additions (deduplicated
+  by `realpath`): static auditing of skill scripts (download-exec, obfuscated
+  exec, credential/keychain harvesting, persistence/config tampering, network
+  exfiltration, insecure HTTP), untrusted Mach-O binaries, dangerous symlinks,
+  hidden Unicode/bidi smuggling in `SKILL.md`, risky commands, and
+  prompt-injection/exfiltration cues. Upstream GitHub `owner/repo` provenance is
+  extracted offline from `.git/config`, skill lockfiles, `package.json`, or
+  `SKILL.md` frontmatter; opt-in `--check-skill-repos` queries only
+  `https://api.github.com/repos/{owner}/{repo}` (unauthenticated, zero tokens)
+  for repository health (active/archived/disabled/404/transferred) and star-based
+  trust tiers.
 - **5. Timeline & QuarantineEventsV2**: Recent (14-day) persistence & installer
   download context — including URL-less browser quarantine events accounted by
   agent and recently quarantined `/Applications` app bundles correlated via
@@ -204,6 +240,8 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
   "$PY" "$SKILL_DIR/scripts/scan.py" --deep
   "$PY" "$SKILL_DIR/scripts/scan.py" --packages
   "$PY" "$SKILL_DIR/scripts/scan.py" --packages --offline
+  "$PY" "$SKILL_DIR/scripts/scan.py" --check-skill-repos
+  "$PY" "$SKILL_DIR/scripts/scan.py" --skill-dir /path/to/skills --check-skill-repos
   "$PY" "$SKILL_DIR/scripts/scan.py" --diff /path/to/previous-baseline.json
   ```
 - Pass `--packages` immediately on the initial scan if the user asks about
@@ -218,6 +256,28 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
 - If inspecting a **flagged executable binary** further, use only metadata /
   signature commands (`codesign -dv --verbose=4`, `otool -L`, `xattr -l`,
   `stat -x`, `shasum -a 256`)—never open credential or Tier-2 user files.
+- **Agent Skill Script & GitHub Provenance Triage**:
+  - Inspect any flagged skill scripts or `SKILL.md` read-only (never open
+    Tier-1 credentials or secret stores) to distinguish genuine malice from a
+    legitimate security/devops tool (for example `linux-security-scan`, whose
+    scripts may intentionally reference `~/.ssh`, LaunchAgents, or `security`
+    commands as audit targets). Check intent, data flow, and whether the script
+    only reads/checks rather than silently exfiltrates or modifies user files.
+  - Interpret GitHub repository results:
+    - Star trust tiers: `>= 500` = **high**, `50–499` = **moderate**,
+      `10–49` = **low**, `< 10` = **very low**.
+    - `404` = repository deleted, renamed, or private (private repos also return
+      404 to unauthenticated API queries); `archived` = unmaintained; `disabled`
+      = GitHub disabled the repo (e.g. ToS/malware takedown — treat as high
+      priority); `transferred` = redirects to a different `owner/repo` (verify
+      the new owner); `local_only` = no GitHub provenance found locally.
+  - Explicitly treat low stars or `local_only` as a **review-priority signal,
+    not proof of malware** (personal/custom skills naturally have low stars).
+    Low-star / 404 / local-only combined with suspicious script patterns
+    (`skill_script_*`, `skill_md_*`) requires high-priority manual code audit.
+  - Proactively offer or perform a read-only code review of unverified /
+    low-star (`< 10`) / `local_only` third-party skills that ship executable
+    scripts before trusting or running them.
 - Apply cross-macOS security judgment to avoid false alarms:
   - **Self-updating vendor apps** (e.g., Steam, JetBrains, antivirus updaters)
     often modify resources inside their `.app` bundle, failing strict
@@ -279,6 +339,11 @@ alongside the embed). Otherwise, output this Markdown structure directly:
 
 ### Low Priority & Hygiene Notes
 - **[`LOW`] `<Title>`** — [basename](file:///absolute/path) — `<brief explanation>`
+
+### Agent Skills & GitHub Provenance *(include when installed skills were found or `--check-skill-repos` was run)*
+| Skill | Canonical Path | GitHub Repo | Stars / Status | Script / SKILL.md Verdict |
+| :--- | :--- | :--- | :--- | :--- |
+| `<skill name>` | `<realpath>` | `<owner/repo or local_only / builtin>` | `<stars + trust tier, archived / disabled / 404 / transferred / not checked>` | `<clean / flagged: skill_script_* / skill_md_* / manual review needed>` |
 
 ## 3. Compromise Timeline & Recent Context
 
