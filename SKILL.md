@@ -106,11 +106,59 @@ exposes interactive UI tools, use them to improve visibility and interaction
     severity filter pills when there are multiple findings.
   - **Do NOT duplicate the report in Markdown text**: After embedding the HTML
     report, write only a 1–2 sentence lead-in (verdict, finding counts, and
-    zero-secret confirmation) plus 2–4 concise, read-only-first next-step
-    options in plain text below the embed. Never repeat the baseline table,
-    findings list, or timeline in plain text, and do **NOT** call a blocking
-    prompt tool (`ask`) before the user sees the embed. Fall back to the
-    Markdown Scan Report Template only when inline HTML is unavailable.
+    zero-secret confirmation; optionally wrapped in one matching GFM verdict
+    alert) plus 2–4 concise, read-only-first next-step options in plain text
+    below the embed. Never repeat the baseline table, findings list, or
+    timeline in plain text, and do **NOT** call a blocking prompt tool
+    (`ask`) before the user sees the embed. Fall back to the Markdown Scan
+    Report Template only when inline HTML is unavailable.
+- **GFM Alerts for Report Callouts (Orca Chat & GitHub Native)**:
+  Use **GitHub Flavored Markdown (GFM) Alerts** (`> [!NOTE]`, `> [!TIP]`,
+  `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`) selectively in Markdown
+  reports—and optionally for a single 1–2 sentence verdict lead-in alongside an
+  inline HTML embed—so verdicts, read-only guarantees, contextual caveats, and
+  high-risk containment warnings stand out cleanly in Orca Chat and GitHub
+  while degrading gracefully to readable standard blockquotes in plain-text
+  terminals:
+  - `> [!CAUTION]` — **Confirmed Compromise / High-Risk Containment**: top
+    verdict banner when Verdict is `Likely Compromised`; Section 5 containment
+    warning (isolate network before deleting artifacts, preserve SHA-256 /
+    timestamps, unload LaunchAgents/LaunchDaemons before deleting plists, never
+    rotate credentials on a potentially compromised Mac, require explicit
+    confirmation before destructive actions).
+  - `> [!WARNING]` — **Needs Manual Review / Actionable Security Risk**: top
+    verdict banner when Verdict is `Needs Manual Review` (unresolved
+    HIGH/MEDIUM findings, disabled core security controls like
+    SIP/Gatekeeper/Firewall, high-severity CVEs / pending security updates, or
+    suspicious/disabled skill repos); conditional callout under Findings or
+    Package Inventory when urgent patching or manual audit is needed.
+  - `> [!IMPORTANT]` — **Read-Only Boundary & Critical Coverage Notice**: in
+    Recommended Next Steps to reinforce strictly read-only execution (0 files
+    modified, 0 services unloaded, 0 processes killed, 0 credential files
+    opened; explicit confirmation required before any remediation), and to
+    highlight major coverage limits when applicable (e.g., `Full Disk Access=no`).
+  - `> [!NOTE]` — **Clean Verdict & Contextual Caveats**: top verdict banner
+    when Verdict is `No Compromise Detected` (clean summary + zero-secret
+    confirmation); contextual caveats where relevant (e.g., OSV.dev does not
+    fully index Homebrew CVEs, or low GitHub stars / `404` / `local_only` is a
+    review-priority signal rather than proof of malware).
+  - `> [!TIP]` — **Optional Hardening & Workflow Best Practices**: under
+    Recommended Next Steps (separated from `[!IMPORTANT]` by the numbered
+    steps) for practical hardening/workflow tips (e.g., granting Full Disk
+    Access for deeper coverage, enabling FileVault/Firewall, saving a
+    `--format json` baseline for `--diff`, updating outdated packages, or
+    pinning `npx`/`uvx` versions).
+  - **Anti-fatigue & formatting rules**: Use selectively (**2–4 alerts per
+    report**); never wrap every paragraph in an alert. **Never place two GFM
+    alerts back-to-back** (always separate with a heading, table, list, or
+    paragraph) and **never nest** an alert inside another alert or blockquote.
+    **Preserve the exact English GFM markers** (`[!NOTE]`, `[!TIP]`,
+    `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) even when translating the
+    alert body into the user's language, so Orca Chat and GitHub render styled
+    callouts natively. When delivering via inline HTML (`::orca-visual`), a
+    single matching verdict GFM alert (`[!NOTE]`, `[!WARNING]`, or
+    `[!CAUTION]`) may be used for the 1–2 sentence lead-in if helpful, still
+    without duplicating report body content.
 
 ## Procedure
 
@@ -337,14 +385,20 @@ clickable `[basename](file:///absolute/path)` links).
 If inline HTML is supported, put this structure inside the HTML report—using
 [`report-example.html`](./report-example.html) strictly as a visual reference
 and adapting sections flexibly whenever new or unexpected findings warrant
-it—and **do NOT repeat it in Markdown text** (only include a 1–2 line summary
-alongside the embed). Otherwise, output this Markdown structure directly:
+it—and **do NOT repeat it in Markdown text** (only include a 1–2 line summary,
+optionally wrapped in one matching GFM verdict alert, alongside the embed).
+Otherwise, output this Markdown structure directly, applying the **GFM Alerts**
+mapping, anti-fatigue rules, and exact English markers defined in **Optional
+Host UI Tools** (2–4 selective, non-consecutive alerts; translate the alert
+body, never the marker).
 
 ```markdown
 # macOS Security Scan Report
 
-- **Verdict**: <No Compromise Detected | Needs Manual Review | Likely Compromised>
-- **Confidence**: <High | Medium | Low> — <1-sentence reason, incl. visibility limits>
+> [!NOTE | !WARNING | !CAUTION]
+> *(Pick exactly one marker matching Verdict — `[!NOTE]` for `No Compromise Detected`, `[!WARNING]` for `Needs Manual Review`, `[!CAUTION]` for `Likely Compromised`)*
+> **Verdict: `<No Compromise Detected | Needs Manual Review | Likely Compromised>`** — `<1–2 sentence summary>` | **Confidence: `<High | Medium | Low>`** — `<1-sentence reason, incl. visibility limits>` | **Credential files opened: `0`**
+
 - **Environment**: `<hostname>` | macOS `<version>` (`<arch>`) | User: `<user>` (`root=<bool>`)
 - **Privacy & Coverage**: Mode=`<standard|strict-privacy>` | Full Disk Access=`<yes|no>` | Credential files opened=`0`
 
@@ -378,6 +432,11 @@ alongside the embed). Otherwise, output this Markdown structure directly:
 | :--- | :--- | :--- | :--- | :--- |
 | `<skill name>` | `<realpath>` | `<owner/repo or local_only / builtin>` | `<stars + trust tier, archived / disabled / 404 / transferred / not checked>` | `<clean / flagged: skill_script_* / skill_md_* / manual review needed>` |
 
+*(Optional conditional alert — include only when relevant; delete this block if nothing applies:)*
+
+> [!NOTE]
+> `<Contextual caveat — e.g., OSV.dev does not fully index Homebrew CVEs, or low GitHub stars / 404 / local_only is a review-priority signal rather than proof of malware. Replace the marker with [!WARNING] when high-severity CVEs or disabled/suspicious skill repos were found.>`
+
 ## 3. Compromise Timeline & Recent Context
 
 - **Suspected Time of Compromise**: `<YYYY-MM-DD HH:MM:SS & correlated download/command, or "None identified">`
@@ -386,9 +445,15 @@ alongside the embed). Otherwise, output this Markdown structure directly:
 
 ## 4. Recommended Next Steps *(Read-Only — No Changes Made)*
 
+> [!IMPORTANT]
+> **Read-Only Scan**: 0 files modified, 0 services unloaded, 0 processes killed, and 0 credential files opened. Explicit confirmation is required before executing any remediation or hardening change. *(When `Full Disk Access=no`, note limited visibility into `~/Library` and other TCC-protected areas.)*
+
 1. **Immediate Remediation** *(requires your confirmation before any action)*: `<specific files/plists/processes to remove, or "No remediation required.">`
 2. **Credential Rotation**: `<which keys/passwords to rotate if compromised, or hygiene advice for any plaintext rc variable names spotted>`
 3. **Optional Hardening**: `<e.g., grant Full Disk Access for deeper ~/Library coverage, fix relative $PATH entry, re-sign/reinstall broken vendor bundle, etc.>`
+
+> [!TIP]
+> Save a clean JSON baseline (`python3 scripts/scan.py --format json > baseline.json`) for future `--diff` drift detection, grant Full Disk Access for deeper `~/Library` coverage, enable FileVault / Application Firewall, update outdated packages, and pin `npx`/`uvx` versions where possible.
 ```
 
 ### 4. Offer Next Steps (After the Report Is Rendered)
@@ -418,6 +483,9 @@ Do **not** execute any remediation until the user explicitly confirms.
   before scanning if privacy mode is genuinely ambiguous.
 
 ### 5. Incident Response & Containment Guide *(Only If Active Compromise Is Found)*
+
+> [!CAUTION]
+> **Contain before cleanup — never rotate credentials on a potentially compromised Mac.** Remain strictly read-only until the user explicitly confirms every mutating step. Disconnect Wi-Fi / Ethernet first if active exfiltration, C2 listeners, or a running implant is present, preserve SHA-256 hashes and timestamps, unload LaunchAgents/LaunchDaemons before deleting plists, and rotate credentials only from a separate clean device.
 
 Still **read-only until the user explicitly confirms** every destructive step.
 When a scan reveals confirmed `HIGH` active malware or infostealer exfiltration,

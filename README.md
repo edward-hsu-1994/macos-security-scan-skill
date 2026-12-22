@@ -15,7 +15,7 @@
 
 ---
 
-A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v2.6`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers), developer / AI-agent supply-chain tampering, and installed AI Agent Skills (scripts, binaries, symlinks, `SKILL.md`). A bare `python3 scripts/scan.py` runs the **full scan in one pass**: deep strict `codesign` verification of running `/Applications` processes (`--deep`), local package inventory with CVE/update auditing (`--packages`), and GitHub repository provenance/star checks for installed skills (`--check-skill-repos`) are all enabled by default; opt out with `--no-deep`, `--no-packages`, or `--no-skill-repos`, or keep everything local with `--offline` / `--strict-privacy`.
+A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v2.6.1`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers), developer / AI-agent supply-chain tampering, and installed AI Agent Skills (scripts, binaries, symlinks, `SKILL.md`). A bare `python3 scripts/scan.py` runs the **full scan in one pass**: deep strict `codesign` verification of running `/Applications` processes (`--deep`), local package inventory with CVE/update auditing (`--packages`), and GitHub repository provenance/star checks for installed skills (`--check-skill-repos`) are all enabled by default; opt out with `--no-deep`, `--no-packages`, or `--no-skill-repos`, or keep everything local with `--offline` / `--strict-privacy`.
 
 ## Why a Script + Skill?
 
@@ -69,6 +69,7 @@ The skill works in any terminal or AI client using the structured Markdown repor
 
 - **Live progress checklist** — tracks scan, triage, and report-delivery steps when supported by the host.
 - **Inline interactive HTML report** — preferred when supported (for example, Orca Chat Visuals), using [`report-example.html`](./report-example.html) strictly as a layout reference and adapting sections to actual findings without duplicating the report in Markdown text.
+- **GFM Alerts** — Markdown reports use native **GitHub Flavored Markdown Alerts** (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) selectively (2–4 per report, never consecutive or nested) for verdicts, coverage caveats, read-only boundaries, hardening tips, and containment warnings; they render natively in Orca Chat and GitHub and fall back cleanly to plain-Markdown blockquotes in terminals.
 - **Non-blocking delivery** — never calls blocking interactive choice tools (`ask`, `ask_question`, `AskUserQuestion`) in the same turn that generates or renders the report; appends 2–4 read-only-first next-step options in plain text below the report, reserving blocking prompts for ambiguous pre-scan privacy mode, post-report follow-up turns, or remediation confirmation.
 
 ## Directory Structure

@@ -15,7 +15,7 @@
 
 ---
 
-一套只讀、嚴格防洩密的 AI Agent Skill 與獨立 CLI 初篩腳本（`v2.6`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）、開發者與 AI Agent 工具鏈的供應鏈竄改風險，以及已安裝的 AI Agent Skills（腳本、二進位檔、符號連結與 `SKILL.md`）。直接執行 `python3 scripts/scan.py` 即預設**一次完成完整掃描**：對執行中的 `/Applications` 進程執行嚴格 `codesign` 驗證（`--deep`）、本機套件盤點與 CVE／更新稽核（`--packages`），以及已安裝 Skill 的 GitHub 儲存庫來源與星數稽核（`--check-skill-repos`）皆預設啟用；可用 `--no-deep`、`--no-packages`、`--no-skill-repos` 個別停用，或以 `--offline`／`--strict-privacy` 維持全本機零對外連線。
+一套只讀、嚴格防洩密的 AI Agent Skill 與獨立 CLI 初篩腳本（`v2.6.1`），適用於任何 Intel（`x86_64`）或 Apple Silicon（`arm64`）Mac（macOS 10.15+），用來快速稽核竊密木馬指標（AMOS / Atomic Stealer、Banshee、Poseidon、ClickFix 釣魚腳本）、開發者與 AI Agent 工具鏈的供應鏈竄改風險，以及已安裝的 AI Agent Skills（腳本、二進位檔、符號連結與 `SKILL.md`）。直接執行 `python3 scripts/scan.py` 即預設**一次完成完整掃描**：對執行中的 `/Applications` 進程執行嚴格 `codesign` 驗證（`--deep`）、本機套件盤點與 CVE／更新稽核（`--packages`），以及已安裝 Skill 的 GitHub 儲存庫來源與星數稽核（`--check-skill-repos`）皆預設啟用；可用 `--no-deep`、`--no-packages`、`--no-skill-repos` 個別停用，或以 `--offline`／`--strict-privacy` 維持全本機零對外連線。
 
 ## 為什麼採用「腳本 + Skill」架構？
 
@@ -69,6 +69,7 @@ macOS 資安初篩中絕大多數步驟都是高度確定性的。先以平行�
 
 - **即時進度清單（Checklist）** — 在掃描、分診與報告交付階段更新進度狀態。
 - **內嵌互動 HTML 報告** — 若環境支援（例如 Orca Chat Visuals），優先輸出視覺化 HTML 報告，以 [`report-example.html`](./report-example.html) 作為版型參考並依實際發現動態調整區塊，不在純文字回覆中重複貼上完整報告。
+- **GFM Alerts 提示區塊** — Markdown 報告選擇性使用原生 **GitHub Flavored Markdown Alerts**（`[!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、`[!WARNING]`、`[!CAUTION]`；每份報告 2–4 個，不連續、不巢狀），標示判定結果、覆蓋度注意事項、唯讀邊界、強化建議與處置警告；在 Orca Chat 與 GitHub 原生渲染，於純文字終端機可自然退回標準 Markdown 引言區塊。
 - **不阻塞報告交付** — 不在產出或顯示報告的同一回合呼叫會阻塞回合的互動選單工具（如 `ask`、`ask_question`、`AskUserQuestion`）；改在報告下方以純文字列出 2–4 個唯讀優先的下一步選項，僅在掃描前隱私模式不明確、後續追問回合或執行修復前確認時才呼叫。
 
 ## 目錄結構
