@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-Opt-in GitHub repository provenance and star audit for installed AI Agent Skills.
+GitHub repository provenance and star audit for installed AI Agent Skills.
 
-Imported lazily by scripts/scan.py ONLY when `--check-skill-repos` is passed so
-default scans stay 100% offline with zero network client imports.
+Lazily imported by scripts/scan.py when skill-repository auditing is enabled (on
+by default; skip with `--no-skill-repos`), keeping scripts/scan.py free of direct
+network imports.
 
 PRIVACY & SAFETY GUARANTEES (AST-audited in tests/test_scan.py):
   * Zero direct filesystem access: this module has no file-opening or

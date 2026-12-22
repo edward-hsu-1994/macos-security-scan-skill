@@ -332,6 +332,20 @@ class TestAuditSkillRepos(unittest.TestCase):
         self.assertTrue(res["errors"])
 
 
+def _fake_pkg_result():
+    return {
+        "findings": [],
+        "report": {
+            "mode": "strict-privacy-offline",
+            "stats": {"total_installed": 0, "total_vulns": 0, "total_outdated": 0,
+                      "total_deprecated": 0, "total_disabled": 0, "macos_updates_pending": 0,
+                      "osv_detail_truncated": 0, "by_ecosystem": {}},
+            "coverage_notes": [], "macos_updates": [], "updates": [], "errors": [], "inventory": [],
+        },
+        "skipped_tier2": None,
+    }
+
+
 class TestScanPySkillReposIntegration(unittest.TestCase):
     def _mocks(self, skills):
         return (
@@ -359,12 +373,13 @@ class TestScanPySkillReposIntegration(unittest.TestCase):
                 "_timed_history": [],
             }),
             mock.patch.object(scan, "query_quarantine", return_value=([], None)),
+            mock.patch.object(scan, "_invoke_packages_audit", return_value=_fake_pkg_result()),
         )
 
     def test_strict_privacy_check_skill_repos_json_and_text(self):
         skills = [_make_skill("demo", "owner/repo", trust_tier="high", stars=700)]
-        p0, p1, p2, p3, p4, p5 = self._mocks(skills)
-        with p0, p1, p2, p3, p4, p5, \
+        p0, p1, p2, p3, p4, p5, p6 = self._mocks(skills)
+        with p0, p1, p2, p3, p4, p5, p6, \
                 mock.patch.dict(sys.modules, {"_macos_scan_skill_repos": skill_repos}), \
                 mock.patch.object(skill_repos, "_https_request", side_effect=AssertionError("Network forbidden!")):
             buf = io.StringIO()
@@ -398,8 +413,8 @@ class TestScanPySkillReposIntegration(unittest.TestCase):
             "created_at": "2020-01-01T00:00:00Z", "pushed_at": "2026-01-01T00:00:00Z",
             "owner": {"type": "Organization"}, "license": {"spdx_id": "MIT"},
         }
-        p0, p1, p2, p3, p4, p5 = self._mocks(skills)
-        with p0, p1, p2, p3, p4, p5, \
+        p0, p1, p2, p3, p4, p5, p6 = self._mocks(skills)
+        with p0, p1, p2, p3, p4, p5, p6, \
                 mock.patch.dict(sys.modules, {"_macos_scan_skill_repos": skill_repos}), \
                 mock.patch.object(skill_repos, "_https_request", return_value=payload):
             buf = io.StringIO()
@@ -413,6 +428,50 @@ class TestScanPySkillReposIntegration(unittest.TestCase):
         self.assertEqual(rc["stars"], 501)
         self.assertEqual(rc["trust_tier"], "high")
         self.assertNotIn("findings", rep["skill_repos"])
+
+    def test_default_scan_invokes_skill_repos_automatically(self):
+        skills = [_make_skill("demo", "owner/repo")]
+        payload = {
+            "full_name": "owner/repo", "html_url": "https://github.com/owner/repo",
+            "stargazers_count": 42, "forks_count": 0, "open_issues_count": 0,
+            "archived": False, "disabled": False, "fork": False,
+            "created_at": "2024-01-01T00:00:00Z", "pushed_at": "2026-01-01T00:00:00Z",
+            "owner": {"type": "User"}, "license": {"spdx_id": "MIT"},
+        }
+        p0, p1, p2, p3, p4, p5, p6 = self._mocks(skills)
+        with p0, p1, p2, p3, p4, p5, p6, \
+                mock.patch.dict(sys.modules, {"_macos_scan_skill_repos": skill_repos}), \
+                mock.patch.object(skill_repos, "_https_request", return_value=payload):
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = scan.main(["--no-packages", "--no-auto-timeline", "--format", "json"])
+            self.assertEqual(rc, 0)
+            rep = json.loads(buf.getvalue())
+        self.assertTrue(rep["meta"]["skill_repos"])
+        self.assertEqual(rep["meta"]["skill_repos_mode"], "online")
+        self.assertIn("skill_repos", rep)
+        self.assertIn("agent_skills", rep["toolchain"])
+        self.assertEqual(rep["skill_repos"]["stats"]["queried"], 1)
+
+    def test_no_skill_repos_flags_skip_check_and_prune_agent_skills(self):
+        skills = [_make_skill("demo", "owner/repo")]
+        for flag in ("--no-skill-repos", "--no-check-skill-repos"):
+            with self.subTest(flag=flag):
+                p0, p1, p2, p3, p4, p5, p6 = self._mocks(skills)
+                with p0, p1, p2, p3, p4, p5, p6, \
+                        mock.patch.object(scan, "_invoke_skill_repos_audit",
+                                          side_effect=AssertionError("should be skipped")) as sr:
+                    buf = io.StringIO()
+                    with mock.patch("sys.stdout", buf):
+                        rc = scan.main([
+                            "--no-packages", flag, "--no-auto-timeline", "--format", "json",
+                        ])
+                    self.assertEqual(rc, 0)
+                    rep = json.loads(buf.getvalue())
+                sr.assert_not_called()
+                self.assertNotIn("skill_repos", rep)
+                self.assertNotIn("skill_repos", rep["meta"])
+                self.assertNotIn("agent_skills", rep["toolchain"])
 
 
 if __name__ == "__main__":

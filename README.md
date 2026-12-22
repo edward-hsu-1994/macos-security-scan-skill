@@ -15,14 +15,14 @@
 
 ---
 
-A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v2.5`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers), developer / AI-agent supply-chain tampering, installed AI Agent Skills (scripts, binaries, symlinks, `SKILL.md`), opt-in local package CVE / update hygiene (`--packages`), and opt-in GitHub repository provenance/star checks for installed skills (`--check-skill-repos`).
+A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v2.6`) for auditing any Intel (`x86_64`) or Apple Silicon (`arm64`) Mac (macOS 10.15+) against information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers), developer / AI-agent supply-chain tampering, and installed AI Agent Skills (scripts, binaries, symlinks, `SKILL.md`). A bare `python3 scripts/scan.py` runs the **full scan in one pass**: deep strict `codesign` verification of running `/Applications` processes (`--deep`), local package inventory with CVE/update auditing (`--packages`), and GitHub repository provenance/star checks for installed skills (`--check-skill-repos`) are all enabled by default; opt out with `--no-deep`, `--no-packages`, or `--no-skill-repos`, or keep everything local with `--offline` / `--strict-privacy`.
 
 ## Why a Script + Skill?
 
 Most steps in a macOS security triage are deterministic. Running them in a parallelized Python 3.8+ standard-library script before handing structured findings to the AI agent:
 
 - **Protects user secrets in code** — enforces a hard file-access gate (`_guard()`) so credential files are never opened, drops `env`/`headers`/secret values in memory, and scrubs free text before stdout reaches the LLM context.
-- **Runs fast & saves tokens** — finishes in ~2.5s via parallel `codesign` checks and magic-byte sniffing, emitting severity-ranked (`HIGH` / `MEDIUM` / `LOW`) findings instead of hundreds of lines of clean output.
+- **Runs fast & saves tokens** — the core offline checks finish in ~2.5s via parallel `codesign` checks and magic-byte sniffing, emitting severity-ranked (`HIGH` / `MEDIUM` / `LOW`) findings instead of hundreds of lines of clean output; the default full scan overlaps package and skill-repository checks in the same parallel pass.
 - **Lets the AI focus on judgment** — distinguishing self-updating vendor bundle quirks, signed daemon wrappers, and official installers from real infostealer persistence or PATH/toolchain hijacks.
 
 ## Zero-Secret-Leak Privacy Architecture
@@ -37,10 +37,10 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py), [`scripts/packages.py`
    Skips all Tier-2 text reads, process arguments, and `QuarantineEventsV2` download history entirely, running purely on filesystem metadata, code signatures, and binary magic bytes.
 4. **No Secret-Dumping Subprocesses or Prompts**
    Never runs `env`, `printenv`, `security find-*`, `sfltool`, or broad `defaults read`, forces `/dev/null` user configs on any fallback package CLI so `~/.npmrc` / `~/.pypirc` are never touched, and binds `stdin=/dev/null` on every subprocess.
-5. **Opt-In Allowlisted HTTPS Boundary (`--packages`)**
-   Default scans make **zero network connections**. Only when `--packages` is explicitly passed (without `--offline` or `--strict-privacy`) does `scripts/packages.py` query an AST-enforced allowlist of HTTPS endpoints (`api.osv.dev`, `formulae.brew.sh`, `pypi.org`, `registry.npmjs.org`, `crates.io`, `rubygems.org`, `proxy.golang.org`) sending strictly `(ecosystem, package_name, version)` — never paths, usernames, hostnames, or configs. Combining `--strict-privacy --packages` automatically forces offline local-inventory-only mode.
-6. **Opt-In GitHub Repository Provenance Boundary (`--check-skill-repos`)**
-   Local skill provenance (`.git/config`, skill lockfiles, `package.json`, `SKILL.md` frontmatter) is extracted offline with zero secrets. Only when `--check-skill-repos` is explicitly passed (without `--offline` or `--strict-privacy`) does `scripts/skill_repos.py` send unauthenticated `GET https://api.github.com/repos/{owner}/{repo}` requests — an AST-enforced exact host allowlist (`api.github.com`, including redirects), zero tokens (`GITHUB_TOKEN` / `~/.config/gh` are never read), no `Authorization` header, 8s timeout, and 512 KiB response cap. Combining `--strict-privacy` or `--offline` with `--check-skill-repos` makes zero network calls.
+5. **Allowlisted HTTPS Package Boundary (`--packages`, on by default)**
+   `scripts/scan.py` itself has **zero network imports**; the default full scan lazily loads `scripts/packages.py`, which queries an AST-enforced allowlist of HTTPS endpoints (`api.osv.dev`, `formulae.brew.sh`, `pypi.org`, `registry.npmjs.org`, `crates.io`, `rubygems.org`, `proxy.golang.org`) sending strictly `(ecosystem, package_name, version)` — never paths, usernames, hostnames, or configs. `--no-packages` skips the package check entirely; `--offline` or `--strict-privacy` runs it local-only (`offline` / `strict-privacy-offline` mode) and forces 100% zero outbound network calls, as does `--no-packages --no-skill-repos`.
+6. **GitHub Repository Provenance Boundary (`--check-skill-repos`, on by default)**
+   Local skill provenance (`.git/config`, skill lockfiles, `package.json`, `SKILL.md` frontmatter) is extracted offline with zero secrets. In the default full scan (unless `--offline` or `--strict-privacy`), `scripts/skill_repos.py` sends unauthenticated `GET https://api.github.com/repos/{owner}/{repo}` requests — an AST-enforced exact host allowlist (`api.github.com`, including redirects), zero tokens (`GITHUB_TOKEN` / `~/.config/gh` are never read), no `Authorization` header, 8s timeout, and 512 KiB response cap. `--no-skill-repos` skips the check entirely; `--offline` or `--strict-privacy` keeps it local-only (`offline` / `strict-privacy-offline` mode) with zero network calls.
 
 ## Universal Cross-macOS Portability
 
@@ -57,11 +57,11 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py), [`scripts/packages.py`
 | **0. Baseline, Network & Coverage** | SIP, Gatekeeper, FileVault, Application Firewall, XProtect version, Full Disk Access detection, auto-login (`kcpassword` existence), `/Library/Managed Preferences` forced browser policies, `/etc/hosts` domain hijacks, active system proxies (`scutil --proxy`), custom Admin Trust Settings Root CAs, active System/Network Extensions |
 | **1. Persistence** | LaunchDaemons & LaunchAgents (hidden plists, user-writable root services, `DYLD_*` injection, `ProgramArguments`, wrapper launchers like `open`/`nohup`/`arch`, shebangless interpreter scripts, Apple impersonation, script `exec` target verification, safe `launchctl` state & plist-less running job cross-check), app-bundled `SMAppService` binary signatures & LoginItems, `PrivilegedHelperTools`, `SecurityAgentPlugins`, system-wide browser External Extensions, LoginHook/LogoutHook, StartupItems, `crontab`, user/system shell rc files (`$ZDOTDIR`, Fish `conf.d`, conditional `source`) |
 | **2. Implants & Staging** | Known stealer dotfiles in `~` (metadata only), hidden executables & risky symlinks in `~`, loose executables & hidden subdirectories in `~/Library` & `~/Library/Application Support`, deep scan of `/private/tmp`, `/private/var/tmp`, `/Users/Shared`, and per-user `$TMPDIR` for binaries, scripts, `.app` bundles, and copied browser/keychain/wallet data (`Login Data`, `Cookies`, `key4.db`, `wallet.dat`) |
-| **3. Running Processes** | Processes running from temp dirs, `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden paths without trusted signatures (including executables deleted from disk while running), untrusted processes listening on TCP ports (`lsof`), optional `--deep` strict `codesign` for running `/Applications`; live `osascript` password dialogs or Apple Notes/shell exfil, `dscl -authonly`, `curl` archive/stdin uploads, reverse shells, keychain dumps |
+| **3. Running Processes** | Processes running from temp dirs, `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden paths without trusted signatures (including executables deleted from disk while running), untrusted processes listening on TCP ports (`lsof`), strict `codesign --verify --strict` for running `/Applications` (enabled by default; disable with `--no-deep`); live `osascript` password dialogs or Apple Notes/shell exfil, `dscl -authonly`, `curl` archive/stdin uploads, reverse shells, keychain dumps |
 | **4. Toolchain & AI Agents** | Timestamped `zsh` / `bash` / `fish` history (ClickFix `pbpaste \| sh`, `base64 -d \| sh`, reverse shells, quarantine bypasses, `curl \| sh`), `$PATH` & `/etc/paths.d/*` hygiene & shadowing of protected commands (including inactive interactive-shell bin dirs), dev tool `codesign` + notarization + Homebrew `INSTALL_RECEIPT.json` verification + unmanaged script wrappers, Python `site-packages/*.pth` startup execution, Git global hooks / `fsmonitor` / credential helpers, Claude / Codex / Cursor / Gemini / Antigravity / Zed / Continue / VS Code hooks & MCP configs (incl. interpreter-run scripts, Mach-O binaries, plaintext `http://` MCP URLs, unpinned `npx`/`uvx`), and installed **AI Agent Skills** discovered under standard agent/plugin directories plus repeatable `--skill-dir <path>` (realpath-deduplicated): script static audit (download-exec, obfuscated exec, credential/keychain access, persistence/config tampering, network exfiltration, insecure HTTP), untrusted Mach-O binaries, dangerous symlinks, `SKILL.md` hidden Unicode/bidi, risky commands, and prompt-injection cues; local GitHub provenance from `.git/config`, lockfiles, `package.json`, and frontmatter (self-scanner repo skipped from false-positive script/doc findings) |
 | **5. Timeline** | Recent (14-day) persistence & installer `QuarantineEventsV2` summary (including URL-less browser quarantine events accounted per agent) and recently quarantined `/Applications` app bundles via zero-TCC `com.apple.quarantine` xattr metadata (with redacted `WhereFroms` in standard mode), plus automatic `±30m` filesystem + shell history + `QuarantineEventsV2` timeline on `HIGH` findings (or manual `--around` / `--file`) |
-| **6. Package Audit (`--packages`, opt-in)** | Read-only inventory across Homebrew (Cellar & Caskroom, dual-arch), macOS `softwareupdate` & `/Applications` / `mas`, Python (`pip`, `pipx`, `uv tool`), Node (`npm`, `pnpm`, `bun`), Rust (`cargo`), Go (`go version -m` + `stdlib`), MacPorts, Conda, and RubyGems; OSV.dev batch CVE checks (with pure-stdlib CVSS v3 scoring), Homebrew `deprecated`/`disabled` lifecycle checks (noting OSV.dev does not fully index Homebrew CVEs), and available version updates |
-| **7. Installed Agent Skills & GitHub Provenance (`--check-skill-repos`, opt-in)** | Deduplicated skill discovery across 16 standard macOS global skill directories, plugin-embedded skill trees (`~/.claude/plugins`, `~/.gemini/config/plugins`, `~/.codex/plugins`), and repeatable `--skill-dir` additions; offline provenance priority (`.git/config` → skill lockfile → `package.json` → `SKILL.md` frontmatter → `builtin`/`local_only`); opt-in unauthenticated `api.github.com` repository audit reporting stars/trust tiers (`>=500` high, `50–499` moderate, `10–49` low, `<10` very low), archived, disabled, 404/not-found, transferred, repo age, and escalating low-trust repos that also have static script/`SKILL.md` findings |
+| **6. Package Audit (`--packages`, on by default; disable with `--no-packages`)** | Read-only inventory across Homebrew (Cellar & Caskroom, dual-arch), macOS `softwareupdate` & `/Applications` / `mas`, Python (`pip`, `pipx`, `uv tool`), Node (`npm`, `pnpm`, `bun`), Rust (`cargo`), Go (`go version -m` + `stdlib`), MacPorts, Conda, and RubyGems; OSV.dev batch CVE checks (with pure-stdlib CVSS v3 scoring), Homebrew `deprecated`/`disabled` lifecycle checks (noting OSV.dev does not fully index Homebrew CVEs), and available version updates. `--offline` / `--strict-privacy` runs it local-only (`offline` / `strict-privacy-offline` mode) with zero network calls |
+| **7. Installed Agent Skills & GitHub Provenance (`--check-skill-repos`, on by default; disable with `--no-skill-repos` / `--no-check-skill-repos`)** | Deduplicated skill discovery across 16 standard macOS global skill directories, plugin-embedded skill trees (`~/.claude/plugins`, `~/.gemini/config/plugins`, `~/.codex/plugins`), and repeatable `--skill-dir` additions; offline provenance priority (`.git/config` → skill lockfile → `package.json` → `SKILL.md` frontmatter → `builtin`/`local_only`); unauthenticated `api.github.com` repository audit reporting stars/trust tiers (`>=500` high, `50–499` moderate, `10–49` low, `<10` very low), archived, disabled, 404/not-found, transferred, repo age, and escalating low-trust repos that also have static script/`SKILL.md` findings. `--offline` / `--strict-privacy` keeps it local-only with zero network calls |
 
 ## Report Delivery & Optional Host UI
 
@@ -84,9 +84,9 @@ macos-security-scan-skill/
 ├── SKILL.md                  # AI Skill instructions, report template, host UI rules & zero-secret rules
 ├── report-example.html       # Anonymized inline HTML report layout example
 ├── scripts/
-│   ├── scan.py               # Read-only offline macOS triage script (Python 3.8+ stdlib only)
-│   ├── packages.py           # Lazy-loaded --packages inventory, OSV.dev CVE & update auditor
-│   └── skill_repos.py        # Lazy-loaded --check-skill-repos GitHub provenance & star auditor (api.github.com only)
+│   ├── scan.py               # Read-only macOS full-scan triage script (zero network imports; Python 3.8+ stdlib only)
+│   ├── packages.py           # Lazy-loaded package inventory, OSV.dev CVE & update auditor (default; --no-packages to skip)
+│   └── skill_repos.py        # Lazy-loaded GitHub provenance & star auditor (default; --no-skill-repos to skip; api.github.com only)
 ├── tests/
 │   ├── test_scan.py          # Unit tests & AST file-access / offline-boundary privacy audits (incl. Agent Skills)
 │   ├── test_packages.py      # Offline mocked unit tests for collectors, CVSS v3, OSV & updates
@@ -99,11 +99,22 @@ macos-security-scan-skill/
 ## Manual Usage
 
 ```bash
-# Standard compact scan (~2.5s)
+# Full scan by default: deep app codesign + packages + skill-repos + 14-day window
 python3 scripts/scan.py
 
-# Maximum privacy mode (metadata & signatures only; skips rc/history/configs/proc args)
+# Full local scan with zero outbound network queries (packages/skill-repos run local-only)
+python3 scripts/scan.py --offline
+
+# Maximum privacy: local metadata/signatures only and zero outbound network queries
 python3 scripts/scan.py --strict-privacy
+
+# Fast core-only offline triage (~2.5s)
+python3 scripts/scan.py --no-deep --no-packages --no-skill-repos
+
+# Opt out of individual default checks
+python3 scripts/scan.py --no-deep
+python3 scripts/scan.py --no-packages
+python3 scripts/scan.py --no-skill-repos
 
 # Include full clean inventories and all LOW findings
 python3 scripts/scan.py --verbose
@@ -114,21 +125,9 @@ python3 scripts/scan.py --format json > baseline.json
 # Read-only diff against a previous baseline JSON snapshot
 python3 scripts/scan.py --diff baseline.json
 
-# Deep mode: full strict codesign verification on running /Applications processes
-python3 scripts/scan.py --deep
-
-# Include local package inventory, CVE (OSV.dev / lifecycle), and available update audit
-python3 scripts/scan.py --packages
-
-# Local-only package inventory with zero outbound network queries
-python3 scripts/scan.py --packages --offline
-
-# Audit installed AI Agent Skills plus opt-in GitHub repo provenance/star checks
-python3 scripts/scan.py --check-skill-repos
-
-# Include extra runtime/workspace skill directories (repeatable) and keep GitHub checks offline
-python3 scripts/scan.py --skill-dir ./workspace/.agents/skills --check-skill-repos --offline
-python3 scripts/scan.py --skill-dir ~/.claude/skills --strict-privacy --check-skill-repos
+# Include extra runtime/workspace skill directories (repeatable)
+python3 scripts/scan.py --skill-dir ./workspace/.agents/skills
+python3 scripts/scan.py --skill-dir ~/.claude/skills --strict-privacy
 
 # Widen the recent persistence/download window (default: 14 days)
 python3 scripts/scan.py --since-days 30

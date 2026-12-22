@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -673,6 +674,32 @@ class TestOnlineAdvisoriesUpdatesAndOrchestrator(unittest.TestCase):
         self.assertEqual(res["report"]["stats"]["total_installed"], 1)
 
 
+def _fake_pkg_result(mode="online"):
+    return {
+        "findings": [],
+        "report": {
+            "mode": mode,
+            "stats": {"total_installed": 0, "total_vulns": 0, "total_outdated": 0,
+                      "total_deprecated": 0, "total_disabled": 0, "macos_updates_pending": 0,
+                      "osv_detail_truncated": 0, "by_ecosystem": {}},
+            "coverage_notes": [], "macos_updates": [], "updates": [], "errors": [], "inventory": [],
+        },
+        "skipped_tier2": None,
+    }
+
+
+def _fake_skill_repos_result(mode="online"):
+    return {
+        "mode": mode,
+        "stats": {"total_unique_repos": 0, "queried": 0},
+        "coverage_notes": [],
+        "errors": [],
+        "repos": {},
+        "findings": [],
+        "skipped_tier2": None,
+    }
+
+
 class TestScanPyIntegrationRenderingAndDiff(unittest.TestCase):
     def _minimal_report_mocks(self):
         return (
@@ -688,17 +715,84 @@ class TestScanPyIntegrationRenderingAndDiff(unittest.TestCase):
             mock.patch.object(scan, "query_quarantine", return_value=([], None)),
         )
 
-    def test_default_scan_omits_packages_for_backward_compatibility(self):
-        p0, p1, p2, p3, p4, p5 = self._minimal_report_mocks()
-        with p0, p1, p2, p3, p4, p5:
+    def _default_flag_mocks(self):
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(scan, "check_baseline", return_value={"findings": [], "info": {
+            "macos": "15.2", "arch": "arm64", "sip": "enabled", "gatekeeper": "enabled",
+            "filevault": "on", "firewall": "enabled", "xprotect": "5280",
+            "full_disk_access": False, "is_root": False,
+        }}))
+        stack.enter_context(mock.patch.object(scan, "check_persistence", return_value={"findings": []}))
+        stack.enter_context(mock.patch.object(scan, "check_implants", return_value={"findings": []}))
+        cp = stack.enter_context(mock.patch.object(scan, "check_processes", return_value={"findings": []}))
+        stack.enter_context(mock.patch.object(scan, "check_toolchain", return_value={"findings": []}))
+        stack.enter_context(mock.patch.object(scan, "query_quarantine", return_value=([], None)))
+        pkg = stack.enter_context(mock.patch.object(
+            scan, "_invoke_packages_audit", return_value=_fake_pkg_result()))
+        sr = stack.enter_context(mock.patch.object(
+            scan, "_invoke_skill_repos_audit", return_value=_fake_skill_repos_result()))
+        return stack, cp, pkg, sr
+
+    def test_default_scan_enables_deep_packages_and_skill_repos(self):
+        with contextlib.ExitStack() as stack:
+            inner, cp, pkg, sr = self._default_flag_mocks()
+            stack.push(inner)
             buf = io.StringIO()
             with mock.patch("sys.stdout", buf):
                 rc = scan.main(["--no-auto-timeline", "--format", "json"])
             self.assertEqual(rc, 0)
             rep = json.loads(buf.getvalue())
+        self.assertTrue(rep["meta"]["deep"])
+        self.assertTrue(rep["meta"]["packages"])
+        self.assertTrue(rep["meta"]["skill_repos"])
+        self.assertIn("packages", rep)
+        self.assertIn("skill_repos", rep)
+        self.assertEqual(cp.call_args.args, (True,))
+        pkg.assert_called_once_with(True)
+        sr.assert_called_once_with([], True)
+
+    def test_opt_out_flags_disable_deep_packages_and_skill_repos(self):
+        with contextlib.ExitStack() as stack:
+            inner, cp, pkg, sr = self._default_flag_mocks()
+            stack.push(inner)
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = scan.main([
+                    "--no-deep", "--no-packages", "--no-skill-repos",
+                    "--no-auto-timeline", "--format", "json",
+                ])
+            self.assertEqual(rc, 0)
+            rep = json.loads(buf.getvalue())
+        self.assertFalse(rep["meta"]["deep"])
         self.assertNotIn("packages", rep)
         self.assertNotIn("packages", rep["snapshot"])
-        self.assertFalse(rep["meta"].get("packages", False))
+        self.assertNotIn("packages", rep["meta"])
+        self.assertNotIn("skill_repos", rep)
+        self.assertNotIn("skill_repos", rep["meta"])
+        self.assertEqual(cp.call_args.args, (False,))
+        pkg.assert_not_called()
+        sr.assert_not_called()
+
+    def test_backward_compatible_explicit_flags_override_opt_out(self):
+        with contextlib.ExitStack() as stack:
+            inner, cp, pkg, sr = self._default_flag_mocks()
+            stack.push(inner)
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = scan.main([
+                    "--no-deep", "--deep",
+                    "--no-packages", "--packages",
+                    "--no-skill-repos", "--check-skill-repos",
+                    "--no-auto-timeline", "--format", "json",
+                ])
+            self.assertEqual(rc, 0)
+            rep = json.loads(buf.getvalue())
+        self.assertTrue(rep["meta"]["deep"])
+        self.assertTrue(rep["meta"]["packages"])
+        self.assertTrue(rep["meta"]["skill_repos"])
+        self.assertEqual(cp.call_args.args, (True,))
+        pkg.assert_called_once_with(True)
+        sr.assert_called_once_with([], True)
 
     def test_scan_with_packages_strict_privacy_and_text_rendering(self):
         fake_pkg_res = {
@@ -728,7 +822,9 @@ class TestScanPyIntegrationRenderingAndDiff(unittest.TestCase):
         }
         p0, p1, p2, p3, p4, p5 = self._minimal_report_mocks()
         with p0, p1, p2, p3, p4, p5, \
-             mock.patch.object(scan, "_invoke_packages_audit", return_value=fake_pkg_res):
+             mock.patch.object(scan, "_invoke_packages_audit", return_value=fake_pkg_res), \
+             mock.patch.object(scan, "_invoke_skill_repos_audit",
+                               return_value=_fake_skill_repos_result("strict-privacy-offline")):
             # 1) Compact JSON omits inventory, records skipped_tier2, does NOT trigger auto-timeline on HIGH CVE
             buf = io.StringIO()
             with mock.patch("sys.stdout", buf):

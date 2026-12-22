@@ -174,7 +174,7 @@ class TestSourceAudit(unittest.TestCase):
         self.assertEqual(self._audit_file_opens(self.SKILL_REPOS_PATH, set()), [])
 
     def test_scan_py_has_zero_network_imports(self):
-        """Default scan.py must stay 100% offline with zero network client imports."""
+        """scripts/scan.py itself must contain zero network client imports."""
         tree = ast.parse(SCAN_PATH.read_text())
         forbidden = {"http", "socket", "ssl", "urllib.request", "urllib.error"}
         violations = []
@@ -1464,10 +1464,36 @@ class TestEndToEnd(unittest.TestCase):
             scan.STRICT_PRIVACY = old
         self.assertEqual(rc, 0)
         report = json.loads(buf.getvalue())
-        self.assertTrue(report["meta"]["strict_privacy"])
+        meta = report["meta"]
+        self.assertTrue(meta["strict_privacy"])
+        self.assertTrue(meta["deep"])
+        self.assertTrue(meta["packages"])
+        self.assertEqual(meta["packages_mode"], "strict-privacy-offline")
+        self.assertTrue(meta["skill_repos"])
+        self.assertEqual(meta["skill_repos_mode"], "strict-privacy-offline")
+        self.assertIn("package_network_queries", meta["skipped_tier2"])
+        self.assertIn("skill_repo_network_queries", meta["skipped_tier2"])
         for k in ("shell history", "AI agent configs", "git config values", "process arguments",
                   "QuarantineEventsV2 download history"):
-            self.assertIn(k, report["meta"]["skipped_tier2"])
+            self.assertIn(k, meta["skipped_tier2"])
+        self.assertEqual(scan.redact_known(buf.getvalue()), buf.getvalue())
+
+    def test_strict_privacy_opt_out_json_scan(self):
+        buf = io.StringIO()
+        old = scan.STRICT_PRIVACY
+        try:
+            with redirect_stdout(buf):
+                rc = scan.main([
+                    "--strict-privacy", "--no-deep", "--no-packages", "--no-skill-repos",
+                    "--no-auto-timeline", "--format", "json",
+                ])
+        finally:
+            scan.STRICT_PRIVACY = old
+        self.assertEqual(rc, 0)
+        report = json.loads(buf.getvalue())
+        self.assertFalse(report["meta"]["deep"])
+        self.assertNotIn("packages", report)
+        self.assertNotIn("skill_repos", report)
         self.assertEqual(scan.redact_known(buf.getvalue()), buf.getvalue())
 
 

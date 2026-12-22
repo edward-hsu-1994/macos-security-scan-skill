@@ -1,19 +1,18 @@
 ---
 name: macos-security-scan
 description: >-
-  Run a read-only, secret-safe macOS execution environment security scan across
-  any Intel or Apple Silicon Mac (macOS 10.15+) to check for information-stealing
-  malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix droppers),
-  suspicious LaunchDaemons/LaunchAgents, app login items, running processes from
-  temp/DMG/hidden paths, hidden implants, exfil staging, PATH hijacking,
-  tampered developer or AI-agent toolchains, installed Agent Skills static auditing
-  (scripts, Mach-O binaries, sensitive symlinks, SKILL.md high-risk cues),
-  optional installed-package CVE / update audits (`--packages`), and
-  opt-in GitHub repository provenance/star checks for installed Agent Skills
-  (`--check-skill-repos`, `--skill-dir`). Use when the user asks to audit Mac
-  security, check for infostealers/malware, inspect installed package
-  vulnerabilities or outdated tools, audit installed AI Agent Skills or their
-  GitHub repository health/stars, or investigate a suspected compromise.
+  Run a comprehensive read-only, secret-safe one-pass macOS execution environment
+  security scan across any Intel or Apple Silicon Mac (macOS 10.15+) covering
+  information-stealing malware (AMOS / Atomic Stealer, Banshee, Poseidon, ClickFix
+  droppers), suspicious LaunchDaemons/LaunchAgents, app login items, running
+  processes from temp/DMG/hidden paths with strict app-bundle codesign
+  verification, hidden implants, exfil staging, PATH hijacking, tampered developer
+  or AI-agent toolchains, installed Agent Skills static auditing (scripts, Mach-O
+  binaries, sensitive symlinks, SKILL.md high-risk cues) plus GitHub repository
+  provenance/star checks, and installed-package CVE/update auditing. Use when the
+  user asks to audit Mac security, check for infostealers/malware, inspect installed
+  package vulnerabilities or outdated tools, audit installed AI Agent Skills or
+  their GitHub repository health/stars, or investigate a suspected compromise.
 ---
 
 # macOS Execution Environment Security Scan
@@ -50,9 +49,15 @@ below.
      `export`, `ps eww`, raw `launchctl print` (dumps environment blocks),
      `security find-*` / `dump-keychain`, `sfltool dumpbtm`, or broad
      `defaults read`.
-3. **Run the bundled script first**: Do not manually recreate checks with
-   ad-hoc shell commands; let [`scripts/scan.py`](./scripts/scan.py) collect and
-   filter all deterministic evidence in one parallelized pass.
+3. **Run the full bundled script first (one pass)**: Do not manually recreate
+   checks with ad-hoc shell commands, and never split the scan into stages asking
+   the user whether to run `--deep`, `--packages`, `--check-skill-repos`, or
+   further read-only triage. [`scripts/scan.py`](./scripts/scan.py) collects and
+   filters all deterministic evidence in one parallelized pass with `--deep`,
+   `--packages`, and `--check-skill-repos` **enabled by default**. Pass any
+   additional runtime/workspace skill directories known from context via the
+   repeatable `--skill-dir <path>` flag on that very first command, and complete
+   all relevant read-only follow-ups in the same turn before delivering the report.
 
 ## Optional Host UI Tools (Use When Available)
 
@@ -71,7 +76,9 @@ exposes interactive UI tools, use them to improve visibility and interaction
   - **Before the scan (only when privacy mode is genuinely ambiguous)**: If the
     user explicitly expresses privacy concerns without picking a mode, ask
     between `standard` vs. `--strict-privacy`. Do **not** add a confirmation
-    prompt before a routine scan.
+    prompt before a routine scan, and do not ask whether to enable `--deep`,
+    `--packages`, or `--check-skill-repos`—the default full scan already runs
+    all of them.
   - **Never block the report behind a prompt**: Complete targeted read-only
     follow-ups and deliver the full rendered report (inline HTML visual embed
     directive or Markdown report) **before** prompting for next steps. Because
@@ -127,29 +134,44 @@ done)
 [ -n "$PY" ] && "$PY" "$SKILL_DIR/scripts/scan.py" || echo "ERROR: No Python 3.8+ runtime found (Xcode CLT not installed)."
 ```
 
-*(If the user requests maximum privacy with zero parsing of shell history, rc
-files, process arguments, git config, AI configs, or `QuarantineEventsV2`
-download history, append `--strict-privacy`.)*
+**Full scan by default (single pass)**: A bare
+`"$PY" "$SKILL_DIR/scripts/scan.py"` runs the **full scan** in one pass — strict
+`codesign --verify --strict` on running `/Applications` processes (`deep`),
+local package inventory + CVE/update audit (`packages`), GitHub repository
+provenance/star checks for installed Agent Skills (`skill-repos`), and the
+14-day timeline / `QuarantineEventsV2` context are all enabled by default. Do
+not ask the user whether to add `--deep`, `--packages`, or
+`--check-skill-repos`; they already ran. Use the opt-out / privacy flags **only**
+when the user explicitly requests strict privacy, offline-only operation, or a
+narrower/faster scan:
+
+- `--strict-privacy`: maximum privacy (metadata + signatures only; skips Tier-2
+  text reads, process arguments, and `QuarantineEventsV2` history; forces
+  package and skill-repo checks to `strict-privacy-offline` with zero outbound
+  network calls).
+- `--offline`: full local scan with zero outbound network queries (packages and
+  skill repos still run locally, in `offline` mode).
+- `--no-deep`, `--no-packages`, `--no-skill-repos` (alias
+  `--no-check-skill-repos`): disable the corresponding default check for a
+  narrower/faster scan.
 
 **Extra skill directories (`--skill-dir`)**: The script automatically discovers
 installed Agent Skills across standard macOS global/plugin skill directories
 (`~/.agents/skills`, `~/.claude/skills`, `~/.gemini/skills`,
 `~/.codex/skills`, `~/.cursor/skills`, `~/.omp/agent/skills`, etc., plus
-`~/.claude/plugins`, `~/.gemini/config/plugins`, `~/.codex/plugins`). When the
-host or workspace exposes additional skill directories known from runtime
-context (for example a workspace `.agents/skills` or `.claude/skills`, or a
-host's builtin/custom skills folder), pass each one with the repeatable
-`--skill-dir <path>` flag (parent directory of multiple skills, or a single
+`~/.claude/plugins`, `~/.gemini/config/plugins`, `~/.codex/plugins`). Automatically
+pass every additional runtime/workspace skill directory known from context (for
+example a workspace `.agents/skills` or `.claude/skills`, or a host's
+builtin/custom skills folder) with the repeatable `--skill-dir <path>` flag on
+the **initial** scan command (parent directory of multiple skills, or a single
 directory containing `SKILL.md`).
 
-**GitHub provenance & star checks (`--check-skill-repos`)**: Pass
-`--check-skill-repos` when auditing installed Agent Skills or when the user asks
-to check skill safety, skill provenance, or GitHub repository health/stars. It
+**GitHub provenance & star checks (`--check-skill-repos`, on by default)**: It
 queries `https://api.github.com/repos/{owner}/{repo}` unauthenticated with zero
 tokens (never `GITHUB_TOKEN` or `~/.config/gh`) and reports stars/trust tier,
-archived, disabled, 404/not-found, and transferred repositories. It is
-automatically disabled offline under `--strict-privacy` or `--offline` (offline
-runs still report local provenance and static findings).
+archived, disabled, 404/not-found, and transferred repositories. It stays
+offline under `--strict-privacy` or `--offline` (offline runs still report local
+provenance and static findings), and can be skipped with `--no-skill-repos`.
 
 What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
 - **0. Baseline, Network & Coverage**: SIP, Gatekeeper, FileVault, Application
@@ -182,10 +204,11 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
 - **3. Running Processes**: Live executables running from temp folders,
   `/Users/Shared`, mounted `/Volumes/*` DMGs, or hidden directories without
   trusted signatures (including executables unlinked/deleted from disk while
-  running), untrusted processes listening on TCP ports (`lsof`), plus active
-  `osascript` password dialogs or Apple Notes/shell exfiltration,
-  `dscl -authonly`, `curl` archive/stdin uploads, reverse shells, and keychain
-  dumps.
+  running), untrusted processes listening on TCP ports (`lsof`), strict
+  `codesign --verify --strict` on running `/Applications` processes (enabled by
+  default; disable with `--no-deep`), plus active `osascript` password dialogs
+  or Apple Notes/shell exfiltration, `dscl -authonly`, `curl` archive/stdin
+  uploads, reverse shells, and keychain dumps.
 - **4. Developer Toolchain & AI Agents**: Timestamped `zsh` / `bash` / `fish`
   history, `$PATH` & `/etc/paths.d/*` hygiene and shadowing of protected
   commands (`sudo`, `ssh`, `security`, `osascript`, etc. — including inactive
@@ -205,7 +228,8 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
   hidden Unicode/bidi smuggling in `SKILL.md`, risky commands, and
   prompt-injection/exfiltration cues. Upstream GitHub `owner/repo` provenance is
   extracted offline from `.git/config`, skill lockfiles, `package.json`, or
-  `SKILL.md` frontmatter; opt-in `--check-skill-repos` queries only
+  `SKILL.md` frontmatter; `--check-skill-repos` (enabled by default, disable with
+  `--no-skill-repos`) queries only
   `https://api.github.com/repos/{owner}/{repo}` (unauthenticated, zero tokens)
   for repository health (active/archived/disabled/404/transferred) and star-based
   trust tiers.
@@ -216,8 +240,9 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
   standard mode) — plus automatic `±30m` filesystem + shell history +
   `QuarantineEventsV2` timeline around any `HIGH` finding with a timestamp
   (avoiding `~/Downloads` directory scans that would trigger macOS TCC popups).
-- **6. Optional Local Package Inventory, CVE & Update Audit (`--packages`)**:
-  Opt-in read-only inventory across Homebrew (Cellar & Caskroom, dual-arch),
+- **6. Local Package Inventory, CVE & Update Audit (`--packages`, on by default;
+  disable with `--no-packages`)**:
+  Read-only inventory across Homebrew (Cellar & Caskroom, dual-arch),
   macOS `softwareupdate` & `/Applications` / Mac App Store (`mas`), Python
   global (`pip`, `pipx`, `uv tool`), Node global (`npm`, `pnpm`, `bun` — zero
   `~/.npmrc` reads), Rust (`~/.cargo/.crates2.json`), Go (`go version -m` +
@@ -230,39 +255,47 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
   version updates in `## Package Inventory & Updates` (and explicitly noting
   that OSV.dev does not fully index Homebrew CVEs).
 
-### 2. Targeted Follow-Up & Cross-macOS Triage Judgment
+### 2. Automatic Read-Only Follow-Up Triage & Cross-macOS Judgment
 
-- For a suspected timestamp, file, tampered app bundle, package vulnerability /
-  update check, or baseline drift check:
-  ```bash
-  "$PY" "$SKILL_DIR/scripts/scan.py" --around "YYYY-MM-DD HH:MM:SS" --window 30
-  "$PY" "$SKILL_DIR/scripts/scan.py" --file /path/to/suspicious/file
-  "$PY" "$SKILL_DIR/scripts/scan.py" --deep
-  "$PY" "$SKILL_DIR/scripts/scan.py" --packages
-  "$PY" "$SKILL_DIR/scripts/scan.py" --packages --offline
-  "$PY" "$SKILL_DIR/scripts/scan.py" --check-skill-repos
-  "$PY" "$SKILL_DIR/scripts/scan.py" --skill-dir /path/to/skills --check-skill-repos
-  "$PY" "$SKILL_DIR/scripts/scan.py" --diff /path/to/previous-baseline.json
-  ```
-- Pass `--packages` immediately on the initial scan if the user asks about
-  installed packages, CVEs/vulnerabilities, or outdated software (append
-  `--offline` if they want a local-only package inventory with zero network
-  requests; `--strict-privacy --packages` automatically forces offline mode).
-  Pass `--since-days 30` to widen recent context, `--deep` to run full strict
-  `codesign --verify --strict` on running `/Applications` processes (detecting
-  tampered app bundles / Electron `app.asar`), `--diff <prev.json>` to compare
-  against a prior `--format json` snapshot, or `--verbose` when investigating
-  a specific lead.
-- If inspecting a **flagged executable binary** further, use only metadata /
-  signature commands (`codesign -dv --verbose=4`, `otool -L`, `xattr -l`,
-  `stat -x`, `shasum -a 256`)—never open credential or Tier-2 user files.
-- **Agent Skill Script & GitHub Provenance Triage**:
-  - Inspect any flagged skill scripts or `SKILL.md` read-only (never open
-    Tier-1 credentials or secret stores) to distinguish genuine malice from a
-    legitimate security/devops tool (for example `linux-security-scan`, whose
-    scripts may intentionally reference `~/.ssh`, LaunchAgents, or `security`
-    commands as audit targets). Check intent, data flow, and whether the script
-    only reads/checks rather than silently exfiltrates or modifies user files.
+Complete every relevant read-only follow-up **automatically in the same turn,
+before rendering the report** — do not stop to ask the user whether to run
+`--deep`, `--packages`, `--check-skill-repos`, or read-only triage of flagged
+items. The initial full scan already ran those checks; close the loop now:
+
+- **Flagged executable binary**: inspect with read-only metadata / signature
+  commands only (`codesign -dv --verbose=4`, `otool -L`, `xattr -l`, `stat -x`,
+  `shasum -a 256`) — never open credential or Tier-2 user files.
+- **Flagged Agent Skill / `SKILL.md`**: read flagged skill scripts and
+  `SKILL.md` read-only (never open Tier-1 credentials or secret stores). In
+  particular, review unverified / low-star (`< 10`) / `404` / `local_only`
+  third-party skills that ship executable scripts before trusting or recommending
+  them. Distinguish genuine malice from a legitimate security/devops tool (for
+  example `linux-security-scan`, whose scripts may intentionally reference
+  `~/.ssh`, LaunchAgents, or `security` commands as audit targets). Check intent,
+  data flow, and whether the script only reads/checks rather than silently
+  exfiltrates or modifies user files.
+- **Suspicious `MEDIUM` timestamp**: run a read-only `--around` / `--file`
+  timeline lookup if that timestamp was not already covered by the automatic
+  `±30m` timeline.
+
+*(Only when a targeted/custom CLI invocation is genuinely warranted:)*
+```bash
+"$PY" "$SKILL_DIR/scripts/scan.py" --around "YYYY-MM-DD HH:MM:SS" --window 30
+"$PY" "$SKILL_DIR/scripts/scan.py" --file /path/to/suspicious/file
+"$PY" "$SKILL_DIR/scripts/scan.py" --skill-dir /path/to/skills
+"$PY" "$SKILL_DIR/scripts/scan.py" --skill-dir /path/to/skills --offline
+"$PY" "$SKILL_DIR/scripts/scan.py" --strict-privacy
+"$PY" "$SKILL_DIR/scripts/scan.py" --no-deep --no-packages --no-skill-repos
+"$PY" "$SKILL_DIR/scripts/scan.py" --diff /path/to/previous-baseline.json
+"$PY" "$SKILL_DIR/scripts/scan.py" --since-days 30 --verbose
+```
+- Use `--offline` when the user wants the full local scan with zero outbound
+  queries, `--strict-privacy` for metadata/signatures only, and
+  `--no-deep` / `--no-packages` / `--no-skill-repos` only for an explicitly
+  requested narrower or faster scan. Pass `--since-days 30` to widen recent
+  context, `--diff <prev.json>` to compare against a prior `--format json`
+  snapshot, or `--verbose` when investigating a specific lead.
+- **Agent Skill & GitHub Provenance Interpretation**:
   - Interpret GitHub repository results:
     - Star trust tiers: `>= 500` = **high**, `50–499` = **moderate**,
       `10–49` = **low**, `< 10` = **very low**.
@@ -275,9 +308,9 @@ What `scan.py` checks across Intel (`x86_64`) and Apple Silicon (`arm64`) Macs:
     not proof of malware** (personal/custom skills naturally have low stars).
     Low-star / 404 / local-only combined with suspicious script patterns
     (`skill_script_*`, `skill_md_*`) requires high-priority manual code audit.
-  - Proactively offer or perform a read-only code review of unverified /
-    low-star (`< 10`) / `local_only` third-party skills that ship executable
-    scripts before trusting or running them.
+  - Report the read-only review findings for unverified / low-star / `404` /
+    `local_only` third-party skills as part of the report—do not defer them to a
+    later turn.
 - Apply cross-macOS security judgment to avoid false alarms:
   - **Self-updating vendor apps** (e.g., Steam, JetBrains, antivirus updaters)
     often modify resources inside their `.app` bundle, failing strict
@@ -340,7 +373,7 @@ alongside the embed). Otherwise, output this Markdown structure directly:
 ### Low Priority & Hygiene Notes
 - **[`LOW`] `<Title>`** — [basename](file:///absolute/path) — `<brief explanation>`
 
-### Agent Skills & GitHub Provenance *(include when installed skills were found or `--check-skill-repos` was run)*
+### Agent Skills & GitHub Provenance *(include whenever installed skills were found or the skill-repository check ran — on by default in the full scan; omit only when `--no-skill-repos` was requested)*
 | Skill | Canonical Path | GitHub Repo | Stars / Status | Script / SKILL.md Verdict |
 | :--- | :--- | :--- | :--- | :--- |
 | `<skill name>` | `<realpath>` | `<owner/repo or local_only / builtin>` | `<stars + trust tier, archived / disabled / 404 / transferred / not checked>` | `<clean / flagged: skill_script_* / skill_md_* / manual review needed>` |
@@ -349,7 +382,7 @@ alongside the embed). Otherwise, output this Markdown structure directly:
 
 - **Suspected Time of Compromise**: `<YYYY-MM-DD HH:MM:SS & correlated download/command, or "None identified">`
 - **Recent Activity (Last `<N>` Days)**: `<count>` new persistence items, `<count>` installer downloads (`QuarantineEventsV2`), `<summary of verified dev tools & AI agent hooks/MCP servers>`.
-- **Package Inventory & Updates *(include when `--packages` was run)***: `<installed counts by ecosystem, pending macOS updates, outdated package summary, and Homebrew OSV coverage caveat>`.
+- **Package Inventory & Updates *(include whenever the package audit ran — on by default in the full scan; omit only when `--no-packages` was requested)***: `<installed counts by ecosystem, pending macOS updates, outdated package summary, and Homebrew OSV coverage caveat>`.
 
 ## 4. Recommended Next Steps *(Read-Only — No Changes Made)*
 
@@ -370,9 +403,15 @@ Do **not** execute any remediation until the user explicitly confirms.
 - **Do NOT block delivery with `ask` / `ask_question` / `AskUserQuestion`**:
   Writing the HTML file does **not** display it; blocking choice tools stall
   the turn before the embed or Markdown report renders. Append 2–4 tailored,
-  read-only-first follow-up options as plain text right below the report
-  (e.g., *Done — no further action*, *Inspect timeline around a flagged item*,
-  *Run deeper 30-day / verbose scan*, *Review hardening/remediation steps*).
+  read-only-first follow-up options as plain text right below the report.
+- **Never offer checks that already ran**: The default full scan already ran
+  `--deep`, `--packages`, `--check-skill-repos`, and same-turn read-only triage
+  of flagged items. Do **not** ask the user whether to run those unless they
+  explicitly opted out (`--no-deep`, `--no-packages`, `--no-skill-repos`) or
+  ran offline / `--strict-privacy` and want the skipped online portion. Offer
+  only genuinely post-report options, e.g. *Done — no further action*, *Review
+  / confirm specific hardening or remediation steps*, *Save JSON baseline for
+  future `--diff`*, or *Widen recent context to `--since-days 30`* when useful.
 - **When to use an interactive choice tool**: Only in a **subsequent** turn
   after the report has already been shown (e.g., if the user wants to pick
   among follow-up checks or must explicitly confirm remediation actions), or

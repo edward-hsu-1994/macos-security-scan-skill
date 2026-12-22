@@ -2,8 +2,8 @@
 """
 Read-only local package inventory, vulnerability (OSV.dev / lifecycle), and update audit.
 
-Imported lazily by scripts/scan.py ONLY when `--packages` is passed so default scans stay
-100% offline with zero network client imports.
+Lazily imported by scripts/scan.py when package auditing is enabled (on by default;
+skip with `--no-packages`), keeping scripts/scan.py free of direct network imports.
 
 PRIVACY & SAFETY GUARANTEES (AST-audited in tests/test_scan.py):
   * Zero direct file opens: every file read routes through `ctx.safe_read_text`,

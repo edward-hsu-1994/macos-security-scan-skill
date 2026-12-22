@@ -17,15 +17,46 @@ tampering:
                            /private/tmp, /private/var/tmp, /Users/Shared
                            (incl. copied browser/keychain data)
   3. Running processes     Executables running from temp / mounted DMGs /
-                           hidden paths, fake password prompts, curl uploads
+                           hidden paths, fake password prompts, curl uploads,
+                           plus strict `codesign --verify --strict` on running
+                           /Applications processes (enabled by default; disable
+                           with --no-deep)
   4. Developer toolchain   Shell history (with timestamps), dev tool signatures
                            (Mach-O + script wrappers), PATH hijack, git config
                            hooks, AI agent hooks / MCP servers
+  4b. Installed Agent Skills
+                           Discovery across standard macOS agent/plugin skill
+                           directories plus repeatable --skill-dir paths;
+                           static auditing of scripts, Mach-O binaries, symlinks
+                           and SKILL.md; offline GitHub provenance extraction
   5. Timeline              Auto-triggered on HIGH findings (or manual): file
                            births, history commands, QuarantineEventsV2
+  6. Packages              Local package inventory, CVE advisories (OSV.dev /
+                           Homebrew lifecycle), pending macOS updates and
+                           available version updates (enabled by default;
+                           disable with --no-packages)
+  7. Skill repositories    Unauthenticated GitHub provenance / star / repo
+                           health checks for installed Agent Skills (enabled by
+                           default; disable with --no-skill-repos)
+
+FULL-SCAN-BY-DEFAULT
+  A bare `python3 scripts/scan.py` runs every runnable check in one pass:
+  `--deep`, `--packages`, and `--check-skill-repos` default to enabled
+  (--since-days defaults to 14). Opt out with --no-deep, --no-packages,
+  --no-skill-repos, or force all outbound queries local with --offline /
+  --strict-privacy. The legacy opt-in flags (`--deep`, `--packages`,
+  `--check-skill-repos`) remain accepted for backward compatibility.
 
 PRIVACY & SAFETY GUARANTEES (enforced in code; covered by tests/test_scan.py)
   * Strictly read-only: never writes, deletes, chmods, unloads or kills.
+  * scripts/scan.py itself imports zero network clients; package and skill-repo
+    network modules are lazily loaded only when those checks run online.
+  * Outbound HTTPS is limited to AST-enforced allowlists: scripts/packages.py
+    (api.osv.dev, formulae.brew.sh, pypi.org, registry.npmjs.org, crates.io,
+    rubygems.org, proxy.golang.org) sends only (ecosystem, package_name,
+    version); scripts/skill_repos.py queries only unauthenticated
+    api.github.com with zero tokens. --offline, --strict-privacy, or
+    --no-packages --no-skill-repos guarantee zero outbound network calls.
   * Tier 1 - credential stores are NEVER opened: every file read goes through
     _guard(), which refuses SSH/AWS/GPG/kube/docker/gh/gcloud dirs, keychains,
     browser & wallet & password-manager profiles, .env/.netrc/.npmrc/.pypirc/
@@ -77,7 +108,7 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-VERSION = "2.5.0"
+VERSION = "2.6.0"
 
 
 def _resolve_target_user() -> tuple:
@@ -5109,7 +5140,7 @@ def _run_check(fn: Any, *a: Any) -> dict:
 
 
 def _invoke_packages_audit(online: bool) -> dict:
-    """Lazily import scripts/packages.py only when `--packages` is passed so scan.py stays offline by default."""
+    """Lazily import scripts/packages.py only when the package audit is enabled (never at module import time)."""
     import importlib.util as _ilu
 
     pkg_mod = sys.modules.get("_macos_scan_packages")
@@ -5141,7 +5172,7 @@ def _invoke_packages_audit(online: bool) -> dict:
 
 
 def _invoke_skill_repos_audit(skills: list, online: bool) -> dict:
-    """Lazily import scripts/skill_repos.py only when `--check-skill-repos` is passed."""
+    """Lazily import scripts/skill_repos.py only when the skill-repository audit is enabled."""
     import importlib.util as _ilu
 
     mod = sys.modules.get("_macos_scan_skill_repos")
@@ -5160,23 +5191,36 @@ def _invoke_skill_repos_audit(skills: list, online: bool) -> dict:
 def build_report(args: argparse.Namespace) -> dict:
     t0 = time.time()
     since_epoch = t0 - args.since_days * 86400
-    want_packages = bool(getattr(args, "packages", False))
-    want_skill_repos = bool(getattr(args, "check_skill_repos", False))
+    want_packages = bool(getattr(args, "packages", True))
+    want_skill_repos = bool(getattr(args, "check_skill_repos", True))
     extra_skill_dirs = list(getattr(args, "skill_dirs", []) or [])
     pkg_online = not bool(getattr(args, "offline", False))
     pkg_res: Any = None
     skill_repos_res: Any = None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6 if want_packages else 5) as ex:
+    max_workers = 5 + (1 if want_packages else 0) + (1 if want_skill_repos else 0)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
         futs = {
             "baseline": ex.submit(_run_check, check_baseline),
             "persistence": ex.submit(_run_check, check_persistence, since_epoch),
             "implants": ex.submit(_run_check, check_implants),
-            "processes": ex.submit(_run_check, check_processes, bool(getattr(args, "deep", False))),
+            "processes": ex.submit(_run_check, check_processes, bool(getattr(args, "deep", True))),
             "toolchain": ex.submit(_run_check, check_toolchain, extra_skill_dirs),
         }
         pkg_fut = ex.submit(_invoke_packages_audit, pkg_online) if want_packages else None
-        res = {k: f.result() for k, f in futs.items()}
+        res = {"toolchain": futs["toolchain"].result()}
+        sr_fut = None
+        if want_skill_repos:
+            # Start immediately once skill discovery finishes; overlaps with packages and --deep processes.
+            sr_fut = ex.submit(
+                _invoke_skill_repos_audit,
+                res["toolchain"].get("agent_skills") or [],
+                pkg_online,
+            )
+        for k, f in futs.items():
+            if k == "toolchain":
+                continue
+            res[k] = f.result()
         if pkg_fut is not None:
             try:
                 pkg_res = pkg_fut.result()
@@ -5194,23 +5238,20 @@ def build_report(args: argparse.Namespace) -> dict:
                     },
                     "skipped_tier2": None,
                 }
-    if want_skill_repos:
-        try:
-            skill_repos_res = _invoke_skill_repos_audit(
-                res["toolchain"].get("agent_skills") or [],
-                online=not bool(getattr(args, "offline", False)),
-            )
-        except Exception as exc:
-            skill_repos_res = {
-                "mode": "error",
-                "stats": {"total_unique_repos": 0, "queried": 0, "ok": 0, "not_found": 0,
-                          "rate_limited": 0, "error": 0, "disabled": 0, "archived": 0, "transferred": 0},
-                "coverage_notes": [],
-                "errors": [{"repo": "skill_repos", "error": redact(f"{type(exc).__name__}: {exc}")[:240]}],
-                "repos": {},
-                "findings": [],
-                "skipped_tier2": None,
-            }
+        if sr_fut is not None:
+            try:
+                skill_repos_res = sr_fut.result()
+            except Exception as exc:
+                skill_repos_res = {
+                    "mode": "error",
+                    "stats": {"total_unique_repos": 0, "queried": 0, "ok": 0, "not_found": 0,
+                              "rate_limited": 0, "error": 0, "disabled": 0, "archived": 0, "transferred": 0},
+                    "coverage_notes": [],
+                    "errors": [{"repo": "skill_repos", "error": redact(f"{type(exc).__name__}: {exc}")[:240]}],
+                    "repos": {},
+                    "findings": [],
+                    "skipped_tier2": None,
+                }
 
     defaults = {
         "baseline": {"info": {"macos": "?", "arch": "?", "sip": "?", "gatekeeper": "?", "filevault": "?", "firewall": "?",
@@ -5271,7 +5312,7 @@ def build_report(args: argparse.Namespace) -> dict:
     meta_dict: dict = {
         "version": VERSION, "scan_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "duration_s": round(time.time() - t0, 1), "hostname": platform.node() or "unknown",
-        "user": TARGET_USER, "strict_privacy": STRICT_PRIVACY, "deep": bool(getattr(args, "deep", False)),
+        "user": TARGET_USER, "strict_privacy": STRICT_PRIVACY, "deep": bool(getattr(args, "deep", True)),
         "since_days": args.since_days, "skipped_tier2": sorted(_SKIPPED_TIER2),
         "blocked_sensitive_reads": len(_BLOCKED_READS),
     }
@@ -5329,16 +5370,22 @@ def main(argv: Any = None) -> int:
                              "agent & git configs, script previews, process args). Metadata + signatures only.")
     parser.add_argument("--diff", dest="diff_path",
                         help="Read-only diff against a previous `--format json` scan report to highlight new/changed items.")
-    parser.add_argument("--deep", action="store_true",
-                        help="Run full strict codesign verification on running /Applications processes (slower, detects tampered app bundles).")
-    parser.add_argument("--packages", action="store_true",
-                        help="Opt-in local package inventory, vulnerability (OSV.dev / lifecycle), and update audit across Homebrew, macOS/mas, Python, Node, Rust/Go, MacPorts, Conda, and RubyGems.")
+    parser.add_argument("--deep", dest="deep", action="store_true", default=True,
+                        help="Run full strict codesign verification on running /Applications processes (enabled by default; disable with --no-deep).")
+    parser.add_argument("--no-deep", dest="deep", action="store_false",
+                        help="Skip full strict codesign verification on running /Applications processes (enabled by default).")
+    parser.add_argument("--packages", dest="packages", action="store_true", default=True,
+                        help="Run local package inventory, vulnerability (OSV.dev / lifecycle), and update audit across Homebrew, macOS/mas, Python, Node, Rust/Go, MacPorts, Conda, and RubyGems (enabled by default; disable with --no-packages).")
+    parser.add_argument("--no-packages", dest="packages", action="store_false",
+                        help="Skip the local package inventory, CVE, and update audit (enabled by default).")
     parser.add_argument("--offline", action="store_true",
-                        help="With --packages or --check-skill-repos, skip all outbound HTTPS queries and run local-only (implicit under --strict-privacy).")
+                        help="Skip all outbound HTTPS queries for package and skill-repository checks and run local-only (enabled checks are deep/packages/skill-repos by default; also implicit under --strict-privacy).")
     parser.add_argument("--skill-dir", dest="skill_dirs", action="append", default=[], metavar="PATH",
                         help="Additional directory containing Agent Skills (a parent of skill folders or a directory with SKILL.md). Repeatable.")
-    parser.add_argument("--check-skill-repos", action="store_true",
-                        help="Opt-in read-only GitHub API check of installed Agent Skills' upstream repositories (stars, archived/disabled/404/transferred). Offline under --offline or --strict-privacy.")
+    parser.add_argument("--check-skill-repos", dest="check_skill_repos", action="store_true", default=True,
+                        help="Run the read-only GitHub API check of installed Agent Skills' upstream repositories (stars, archived/disabled/404/transferred); enabled by default, offline under --offline or --strict-privacy, disable with --no-skill-repos.")
+    parser.add_argument("--no-skill-repos", "--no-check-skill-repos", dest="check_skill_repos", action="store_false",
+                        help="Skip GitHub repository provenance/star checks for installed Agent Skills (enabled by default).")
     parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format (default text).")
     parser.add_argument("--verbose", action="store_true", help="Include full inventories and all LOW findings.")
     args = parser.parse_args(argv)
@@ -5356,7 +5403,7 @@ def main(argv: Any = None) -> int:
             report["implants"].pop("home_dot_entries", None)
             report["toolchain"].pop("dev_tools", None)
             report["toolchain"].pop("agent_entries", None)
-            if not getattr(args, "check_skill_repos", False):
+            if not getattr(args, "check_skill_repos", True):
                 report["toolchain"].pop("agent_skills", None)
             if isinstance(report.get("packages"), dict):
                 report["packages"].pop("inventory", None)

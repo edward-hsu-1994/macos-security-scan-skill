@@ -36,13 +36,11 @@ jobs:
       - name: Run unit tests & AST privacy audit
         run: python3 -m unittest discover -s tests -v
 
-      - name: Smoke test strict-privacy scan, --packages offline, and --diff
+      - name: Smoke test full-scan default, opt-out scan, and --diff
         run: |
           python3 scripts/scan.py --strict-privacy --no-auto-timeline --format json > /tmp/ci-baseline.json
-          python3 -c 'import json; d = json.load(open("/tmp/ci-baseline.json")); assert d["meta"]["strict_privacy"] is True; assert "snapshot" in d'
-          python3 scripts/scan.py --strict-privacy --packages --no-auto-timeline --format json > /tmp/ci-pkg.json
-          python3 -c 'import json; d = json.load(open("/tmp/ci-pkg.json")); assert d["packages"]["mode"] == "strict-privacy-offline"; assert "package_network_queries" in d["meta"]["skipped_tier2"]'
-          python3 scripts/scan.py --strict-privacy --check-skill-repos --no-auto-timeline --format json > /tmp/ci-skill-repos.json
-          python3 -c 'import json; d = json.load(open("/tmp/ci-skill-repos.json")); assert d["skill_repos"]["mode"] == "strict-privacy-offline"; assert "skill_repo_network_queries" in d["meta"]["skipped_tier2"]'
+          python3 -c 'import json; d = json.load(open("/tmp/ci-baseline.json")); m = d["meta"]; assert m["strict_privacy"] is True; assert m["deep"] is True; assert m["packages"] is True and m["packages_mode"] == "strict-privacy-offline"; assert m["skill_repos"] is True and m["skill_repos_mode"] == "strict-privacy-offline"; assert "package_network_queries" in m["skipped_tier2"]; assert "skill_repo_network_queries" in m["skipped_tier2"]; assert d["packages"]["mode"] == "strict-privacy-offline"; assert d["skill_repos"]["mode"] == "strict-privacy-offline"; assert "snapshot" in d'
+          python3 scripts/scan.py --strict-privacy --no-deep --no-packages --no-skill-repos --no-auto-timeline --format json > /tmp/ci-optout.json
+          python3 -c 'import json; d = json.load(open("/tmp/ci-optout.json")); m = d["meta"]; assert m["deep"] is False; assert "packages" not in d and "packages" not in m; assert "skill_repos" not in d and "skill_repos" not in m'
           python3 scripts/scan.py --strict-privacy --no-auto-timeline --diff /tmp/ci-baseline.json
-          rm -f /tmp/ci-baseline.json /tmp/ci-pkg.json /tmp/ci-skill-repos.json
+          rm -f /tmp/ci-baseline.json /tmp/ci-optout.json
