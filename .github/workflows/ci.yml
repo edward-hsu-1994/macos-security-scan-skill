@@ -15,16 +15,15 @@ concurrency:
 
 jobs:
   test-renderer-py38:
-    name: Renderer (Python 3.8, ubuntu)
+    name: Renderer (Python 3.8, container)
     runs-on: ubuntu-latest
+    container: python:3.8-slim
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.8
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.8"
+      - name: Verify Python 3.8 runtime
+        run: python3 --version && python3 -c 'import sys; assert sys.version_info[:2] == (3, 8), sys.version'
 
       - name: Syntax check renderer & its tests
         run: python3 -m py_compile scripts/scan.py scripts/render_report.py tests/test_render_report.py
@@ -40,8 +39,7 @@ jobs:
             --format html --lang en \
             --title 'macOS Security Scan Report (Anonymized Example)' \
             --output /tmp/ci-example.html
-          cmp report-example.html /tmp/ci-example.html
-          python3 -c 'import os; n = os.path.getsize("/tmp/ci-example.html"); assert n < 500 * 1024, n'
+          python3 -c 'a = open("report-example.html", "rb").read(); b = open("/tmp/ci-example.html", "rb").read(); assert a == b, (len(a), len(b)); assert len(b) < 500 * 1024, len(b)'
           rm -f /tmp/ci-example.html
 
   test-macos:
