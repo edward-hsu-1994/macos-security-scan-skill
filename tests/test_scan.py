@@ -128,6 +128,7 @@ class TestSourceAudit(unittest.TestCase):
     FORBIDDEN_ATTRS = {"read_text", "read_bytes", "open_text", "load"}
     PACKAGES_PATH = ROOT / "scripts" / "packages.py"
     SKILL_REPOS_PATH = ROOT / "scripts" / "skill_repos.py"
+    RENDER_PATH = ROOT / "scripts" / "render_report.py"
 
     def _audit_file_opens(self, path: Path, allowed_funcs: set) -> list:
         tree = ast.parse(path.read_text())
@@ -172,6 +173,10 @@ class TestSourceAudit(unittest.TestCase):
         self.assertEqual(self._audit_file_opens(self.PACKAGES_PATH, set()), [])
         self.assertTrue(self.SKILL_REPOS_PATH.is_file(), "scripts/skill_repos.py must exist")
         self.assertEqual(self._audit_file_opens(self.SKILL_REPOS_PATH, set()), [])
+        self.assertTrue(self.RENDER_PATH.is_file(), "scripts/render_report.py must exist")
+        self.assertEqual(
+            self._audit_file_opens(self.RENDER_PATH, {"read_json_document", "write_output"}), []
+        )
 
     def test_scan_py_has_zero_network_imports(self):
         """scripts/scan.py itself must contain zero network client imports."""
@@ -192,6 +197,37 @@ class TestSourceAudit(unittest.TestCase):
                         if alias.name in ("request", "error"):
                             violations.append(f"from urllib import {alias.name} at line {node.lineno}")
         self.assertEqual(violations, [], "Forbidden network imports in scan.py:\n" + "\n".join(violations))
+
+    def test_render_report_has_zero_network_or_dynamic_execution(self):
+        """render_report.py must remain offline, subprocess-free, and free of dynamic execution."""
+        self.assertTrue(self.RENDER_PATH.is_file(), "scripts/render_report.py must exist")
+        tree = ast.parse(self.RENDER_PATH.read_text())
+        forbidden = {"http", "socket", "ssl", "urllib.request", "urllib.error", "subprocess",
+                     "requests", "httpx", "aiohttp", "packages", "skill_repos"}
+        violations = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    if top in forbidden or alias.name in forbidden:
+                        violations.append("import %s at line %d" % (alias.name, node.lineno))
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod.split(".")[0] in forbidden or mod in forbidden:
+                    violations.append("from %s import ... at line %d" % (mod, node.lineno))
+                if mod == "urllib":
+                    for alias in node.names:
+                        if alias.name in ("request", "error"):
+                            violations.append("from urllib import %s at line %d" % (alias.name, node.lineno))
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ""
+                if name in ("eval", "exec", "system", "popen", "urlopen", "urlretrieve"):
+                    violations.append("forbidden call %s at line %d" % (name, node.lineno))
+        self.assertEqual(violations, [], "Forbidden renderer imports/calls:\n" + "\n".join(violations))
+        src = self.RENDER_PATH.read_text()
+        for bad in ("subprocess", "os.system", "requests.", "httpx.", "aiohttp.", "urlopen", "os.popen"):
+            self.assertNotIn(bad, src)
 
     def test_skill_repos_py_has_zero_environment_or_credential_access(self):
         """scripts/skill_repos.py must never read environment variables/tokens or call getenv."""
@@ -246,6 +282,53 @@ class TestSourceAudit(unittest.TestCase):
                         '["brew", "update"', '["brew", "upgrade"', '["port", "selfupdate"',
                         '["pip", "install"', '["npm", "install"', '["npm", "update"'):
                 self.assertNotIn(bad, src, f"{p.name} contains {bad}")
+
+
+class TestFindingKeyAndNotation(unittest.TestCase):
+    def test_finding_key_is_stable_and_identity_scoped(self):
+        base = {"check": "persistence", "code": "x", "path": "/a", "title": "T"}
+        key = scan.finding_key(base)
+        self.assertRegex(key, r"^f_[0-9a-f]{64}$")
+        self.assertEqual(key, scan.finding_key(dict(base)))
+        self.assertEqual(key, scan.finding_key({**base, "severity": "high", "time_epoch": 99,
+                                                "detail": {"b": 2, "a": 1}}))
+        for field, value in (("check", "other"), ("code", "y"), ("path", "/b"), ("title", "U")):
+            changed = dict(base)
+            changed[field] = value
+            self.assertNotEqual(key, scan.finding_key(changed), field)
+
+    def test_finding_emits_key_and_render_text_uses_unified_notation(self):
+        f = scan.finding(scan.MEDIUM, "baseline", "unit_code", "Unit finding", path="/tmp/x")
+        self.assertIn("finding_key", f)
+        self.assertEqual(f["finding_key"], scan.finding_key(f))
+        rep = {
+            "meta": {"scan_time": "2026-01-01 00:00:00", "duration_s": 1.0, "hostname": "h",
+                     "user": "u", "strict_privacy": False, "deep": False, "since_days": 14,
+                     "packages": False, "skill_repos": False, "skipped_tier2": [],
+                     "blocked_sensitive_reads": 0},
+            "baseline": {"info": {"macos": "15.4", "arch": "arm64", "sip": "enabled",
+                                  "gatekeeper": "enabled", "filevault": "on", "firewall": "enabled",
+                                  "xprotect": "5380", "full_disk_access": True, "is_root": False}},
+            "findings": [f],
+            "persistence": {"stats": {"launchd_plists": 0, "empty_stubs": 0, "app_bundled_services": 0,
+                                      "privileged_helpers": 0, "rc_files_scanned": 0,
+                                      "sourced_files_scanned": 0}, "recent_persistence": []},
+            "implants": {"stats": {"home_dot_entries": 0, "staging_entries_scanned": {}}},
+            "processes": {"stats": {"processes": 0, "non_system_executables": 0}},
+            "toolchain": {"stats": {"history_files": 0, "history_lines": 0, "path_dirs": 0,
+                                    "dev_tools_verified": 0, "dev_tools_expected_adhoc": 0,
+                                    "dev_tools_managed_scripts": 0, "dev_tools_flagged": 0,
+                                    "git_keys": 0, "agent_config_files": 0, "agent_hooks": 0,
+                                    "agent_mcp_servers": 0, "agent_unpinned_packages": 0,
+                                    "agent_skills_scanned": 0, "agent_skill_scripts_scanned": 0},
+                          "history_domains": [], "shadow_notes": [], "git_keys": [],
+                          "dev_tools": [], "agent_entries": [], "agent_skills": []},
+            "timelines": [], "recent_installers": [], "recent_installers_summary": {},
+            "recent_installers_error": None, "recent_quarantined_apps": [],
+        }
+        out = scan.render_text(rep)
+        self.assertIn("- Findings: HIGH: 0 | MEDIUM: 1 | LOW: 0", out)
+        self.assertNotIn("HIGH 0", out)
 
 
 class TestRedaction(unittest.TestCase):

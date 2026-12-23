@@ -1,0 +1,556 @@
+{
+  "meta": {
+    "version": "2.7.0",
+    "scan_time": "2026-12-20 10:15:00",
+    "duration_s": 6.4,
+    "hostname": "workstation.local",
+    "user": "alice",
+    "strict_privacy": false,
+    "deep": true,
+    "since_days": 14,
+    "skipped_tier2": [],
+    "blocked_sensitive_reads": 2,
+    "packages": true,
+    "packages_mode": "online",
+    "skill_repos": true,
+    "skill_repos_mode": "online"
+  },
+  "summary": {
+    "high": 0,
+    "medium": 2,
+    "low": 3
+  },
+  "findings": [
+    {
+      "severity": "medium",
+      "check": "persistence",
+      "code": "launchd_invalid_signature",
+      "title": "Service binary fails strict signature verification (tampered bundle or broken update)",
+      "path": "/Library/LaunchAgents/com.example.updater.agent.plist",
+      "time": "2026-12-18 09:30:00",
+      "time_epoch": 1766050200.0,
+      "time_kind": "created",
+      "detail": {
+        "launchctl": "loaded state=running pid=4242 runs=1 last_exit=(never exited)",
+        "label": "com.example.updater.agent",
+        "signer": "Example Software, Inc. (ABCDE12345)",
+        "target": "/Applications/Example Updater.app/Contents/MacOS/ExampleUpdater",
+        "error": "a sealed resource is missing or invalid"
+      },
+      "finding_key": "f_94bdf1937b22135220a12af834b2c6f6798de5a47f970b59e0ddfd64bf7da3b7"
+    },
+    {
+      "severity": "medium",
+      "check": "toolchain",
+      "code": "skill_repo_very_low_trust",
+      "title": "Agent Skill repository has very few GitHub stars (review before trusting)",
+      "path": "/Users/alice/.agents/skills/helper-tools/SKILL.md",
+      "detail": {
+        "repo": "example-person/helper-tools",
+        "stars": 3,
+        "trust_tier": "very_low",
+        "status": "ok"
+      },
+      "finding_key": "f_ec8bde05bf813bf1a5957678ab81ec2e7941b2e12935e0b657178c0b0edcd88d"
+    },
+    {
+      "severity": "low",
+      "check": "baseline",
+      "code": "custom_admin_root_ca",
+      "title": "Custom Admin Trust Settings certificates present (1 — verify MDM/local dev CA)",
+      "detail": {
+        "certificates": [
+          "Example Local Dev Root CA"
+        ]
+      },
+      "finding_key": "f_e8496f83166e0ea96af69b723ec6a981b41d7a5bb93468a1fb0a51d45db06c60"
+    },
+    {
+      "severity": "low",
+      "check": "packages",
+      "code": "package_outdated",
+      "title": "Outdated package available",
+      "detail": {
+        "name": "example-cli",
+        "ecosystem": "Homebrew",
+        "installed": "1.2.3",
+        "latest": "1.3.0"
+      },
+      "finding_key": "f_fc2e2703244342a73d4f4f2af695c77410b8a64534ad01a7a9f6872b881fcfdd"
+    },
+    {
+      "severity": "low",
+      "check": "persistence",
+      "code": "crontab_entry",
+      "title": "Crontab entry",
+      "detail": {
+        "line": "0 3 * * * /usr/local/bin/example-backup"
+      },
+      "finding_key": "f_d74a9cb5b3dd70de7e7ba921aba348c6659c3c058a445d22e380e4064b6f3dec"
+    }
+  ],
+  "baseline": {
+    "info": {
+      "macos": "15.4",
+      "arch": "arm64",
+      "python": "3.12.4",
+      "uid": 501,
+      "is_root": false,
+      "sip": "enabled",
+      "gatekeeper": "enabled",
+      "filevault": "on",
+      "firewall": "enabled",
+      "xprotect": "5380",
+      "full_disk_access": true,
+      "auto_login_enabled": false,
+      "managed_preference_domains": [],
+      "active_proxies": {},
+      "custom_admin_root_cas": [
+        "Example Local Dev Root CA"
+      ],
+      "active_system_extensions": [
+        {
+          "type": "com.apple.system_extension.network_extension",
+          "team_id": "ABCDE12345",
+          "bundle_id": "com.example.vpn.network-extension",
+          "name": "Example VPN Network Extension"
+        }
+      ]
+    }
+  },
+  "persistence": {
+    "stats": {
+      "launchd_plists": 29,
+      "empty_stubs": 7,
+      "app_bundled_services": 3,
+      "app_login_items": 3,
+      "privileged_helpers": 2,
+      "authorization_plugins": 0,
+      "crontab_entries": 1,
+      "rc_files_scanned": 4,
+      "sourced_files_scanned": 2
+    },
+    "recent_persistence": [
+      {
+        "path": "/Users/alice/Library/LaunchAgents/com.example.updater.agent.plist",
+        "btime": "2026-12-18 09:28:00",
+        "label": "com.example.updater.agent",
+        "signer": "Example Software, Inc. (ABCDE12345)"
+      },
+      {
+        "path": "/Users/alice/Library/LaunchAgents/com.example.sync.agent.plist",
+        "btime": "2026-12-17 14:02:00",
+        "label": "com.example.sync.agent",
+        "signer": "Example Software, Inc. (ABCDE12345)"
+      }
+    ],
+    "services": [],
+    "app_bundled": [],
+    "login_items": [],
+    "privileged_helpers": [],
+    "authorization_plugins": [],
+    "rc_files": [],
+    "sourced_files": [],
+    "non_apple_launchctl_jobs": []
+  },
+  "implants": {
+    "stats": {
+      "home_dot_entries": 12,
+      "staging_entries_scanned": {
+        "/private/tmp": 42,
+        "/private/var/tmp": 8,
+        "/Users/Shared": 3
+      },
+      "staging_truncated": []
+    },
+    "home_dot_entries": []
+  },
+  "processes": {
+    "stats": {
+      "processes": 410,
+      "non_system_executables": 6,
+      "listening_sockets": 2
+    },
+    "listening_sockets": []
+  },
+  "toolchain": {
+    "stats": {
+      "history_files": 3,
+      "history_lines": 240,
+      "path_dirs": 12,
+      "dev_tools_verified": 28,
+      "dev_tools_expected_adhoc": 4,
+      "dev_tools_managed_scripts": 8,
+      "dev_tools_flagged": 0,
+      "git_keys": 2,
+      "agent_config_files": 12,
+      "agent_hooks": 24,
+      "agent_mcp_servers": 2,
+      "agent_unpinned_packages": 0,
+      "agent_skills_scanned": 3,
+      "agent_skill_scripts_scanned": 2,
+      "agent_skills_flagged": 1,
+      "agent_skill_repos_checked": 2
+    },
+    "agent_skills": [
+      {
+        "name": "helper-tools",
+        "path": "/Users/alice/.agents/skills/helper-tools",
+        "paths": [
+          "/Users/alice/.agents/skills/helper-tools"
+        ],
+        "realpath": "/Users/alice/.agents/skills/helper-tools",
+        "root": "/Users/alice/.agents/skills",
+        "is_builtin": false,
+        "self_scanner": false,
+        "is_self": false,
+        "github_repo": "example-person/helper-tools",
+        "repo": null,
+        "provenance_source": "frontmatter",
+        "files_scanned": 4,
+        "scripts": 1,
+        "binaries": 0,
+        "truncated": false,
+        "findings_count": 1,
+        "finding_codes": [
+          "skill_repo_very_low_trust"
+        ],
+        "content_findings_count": 0,
+        "content_finding_codes": [],
+        "repo_check": {
+          "status": "ok",
+          "requested_repo": "example-person/helper-tools",
+          "full_name": "example-person/helper-tools",
+          "stars": 3,
+          "archived": false,
+          "disabled": false,
+          "transferred_to": null,
+          "trust_tier": "very_low",
+          "age_days": 45
+        }
+      },
+      {
+        "name": "example-ci-skill",
+        "path": "/Users/alice/.claude/skills/example-ci-skill",
+        "paths": [
+          "/Users/alice/.claude/skills/example-ci-skill"
+        ],
+        "realpath": "/Users/alice/.claude/skills/example-ci-skill",
+        "root": "/Users/alice/.claude/skills",
+        "is_builtin": false,
+        "self_scanner": false,
+        "is_self": false,
+        "github_repo": "example-org/example-skill",
+        "repo": null,
+        "provenance_source": "git_config",
+        "files_scanned": 12,
+        "scripts": 1,
+        "binaries": 0,
+        "truncated": false,
+        "findings_count": 0,
+        "finding_codes": [],
+        "content_findings_count": 0,
+        "content_finding_codes": [],
+        "repo_check": {
+          "status": "ok",
+          "requested_repo": "example-org/example-skill",
+          "full_name": "example-org/example-skill",
+          "stars": 420,
+          "archived": false,
+          "disabled": false,
+          "transferred_to": null,
+          "trust_tier": "moderate",
+          "age_days": 380
+        }
+      },
+      {
+        "name": "builtin-notes",
+        "path": "/Applications/Example.app/Contents/Resources/skills/builtin-notes",
+        "paths": [
+          "/Applications/Example.app/Contents/Resources/skills/builtin-notes"
+        ],
+        "realpath": "/Applications/Example.app/Contents/Resources/skills/builtin-notes",
+        "root": "/Applications/Example.app/Contents/Resources/skills",
+        "is_builtin": true,
+        "self_scanner": false,
+        "is_self": false,
+        "github_repo": null,
+        "repo": null,
+        "provenance_source": "builtin",
+        "files_scanned": 3,
+        "scripts": 0,
+        "binaries": 0,
+        "truncated": false,
+        "findings_count": 0,
+        "finding_codes": [],
+        "content_findings_count": 0,
+        "content_finding_codes": [],
+        "repo_check": {
+          "status": "not_applicable"
+        }
+      }
+    ],
+    "history_domains": [],
+    "shadow_notes": [],
+    "git_keys": [],
+    "dev_tools": [],
+    "agent_entries": []
+  },
+  "timelines": [
+    {
+      "anchor_time": "2026-12-18 09:30:00",
+      "window_minutes": 30,
+      "window_range": "2026-12-18 09:00:00 .. 2026-12-18 10:00:00",
+      "reason": "manual --around 2026-12-18 09:30:00",
+      "filesystem_events_count": 2,
+      "filesystem_events": [
+        {
+          "path": "/Users/alice/Library/LaunchAgents/com.example.updater.agent.plist",
+          "type": "FILE",
+          "btime": "2026-12-18 09:28:00",
+          "mtime": "2026-12-18 09:29:00"
+        },
+        {
+          "path": "/Users/alice/Applications/Example Updater.app",
+          "type": "DIR",
+          "btime": "2026-12-18 09:55:00",
+          "mtime": "2026-12-18 09:56:00",
+          "qtime": "2026-12-18 09:57:00",
+          "agent": "Safari"
+        }
+      ],
+      "history_commands_count": 2,
+      "history_commands": [
+        {
+          "time": "2026-12-18 09:20:00",
+          "command": "example-cli --status"
+        },
+        {
+          "time": "2026-12-18 09:40:00",
+          "command": "example-cli update --check"
+        }
+      ],
+      "quarantine_events": [
+        {
+          "time": "2026-12-18 09:57:00",
+          "agent": "Safari",
+          "origin": "https://example.com/downloads/ExampleUpdater.dmg",
+          "data": "https://example.com/downloads/ExampleUpdater.dmg"
+        }
+      ],
+      "quarantine_error": null
+    }
+  ],
+  "recent_installers": [
+    {
+      "time": "2026-12-18 09:57:00",
+      "agent": "Safari",
+      "origin": "https://example.com/downloads/ExampleUpdater.dmg",
+      "data": "https://example.com/downloads/ExampleUpdater.dmg",
+      "event_id": "example-event-1",
+      "url_omitted": false
+    },
+    {
+      "time": "2026-12-16 11:10:00",
+      "agent": "Firefox",
+      "origin": "https://example.org/tools/example-tool.pkg",
+      "data": "https://example.org/tools/example-tool.pkg",
+      "event_id": "example-event-2",
+      "url_omitted": false
+    }
+  ],
+  "recent_installers_summary": {
+    "total_events": 5,
+    "url_less_count": 1,
+    "url_less_by_agent": {
+      "Chrome": 1
+    }
+  },
+  "recent_installers_error": null,
+  "recent_quarantined_apps": [
+    {
+      "path": "/Applications/Example Updater.app",
+      "name": "Example Updater.app",
+      "quarantine_time": "2026-12-18 09:57:00",
+      "time_epoch": 1766051820.0,
+      "agent": "Safari",
+      "event_id": "example-event-1",
+      "flags": "0081",
+      "sig_class": "developer_id",
+      "signer": "Example Software, Inc. (ABCDE12345)",
+      "notarized": true,
+      "where_from": [
+        "https://example.com/downloads/ExampleUpdater.dmg"
+      ]
+    }
+  ],
+  "packages": {
+    "mode": "online",
+    "stats": {
+      "total_installed": 324,
+      "total_vulns": 0,
+      "total_outdated": 2,
+      "total_deprecated": 1,
+      "total_disabled": 0,
+      "macos_updates_pending": 1,
+      "osv_detail_truncated": 0,
+      "by_ecosystem": {
+        "Homebrew": {
+          "installed": 60,
+          "outdated": 1,
+          "vulns": 0,
+          "deprecated": 1,
+          "disabled": 0,
+          "truncated": 0
+        },
+        "PyPI": {
+          "installed": 90,
+          "outdated": 0,
+          "vulns": 0,
+          "deprecated": 0,
+          "disabled": 0,
+          "truncated": 0
+        },
+        "npm": {
+          "installed": 12,
+          "outdated": 1,
+          "vulns": 0,
+          "deprecated": 0,
+          "disabled": 0,
+          "truncated": 0
+        }
+      }
+    },
+    "coverage_notes": [
+      "Inventory covered Homebrew, npm, and PyPI."
+    ],
+    "macos_updates": [
+      {
+        "label": "macOS Sequoia 15.4.1",
+        "title": "macOS Sequoia 15.4.1",
+        "version": "15.4.1",
+        "recommended": true,
+        "action": "restart"
+      }
+    ],
+    "updates": [
+      {
+        "ecosystem": "Homebrew",
+        "name": "example-cli",
+        "version": "1.2.3",
+        "latest_version": "1.3.0",
+        "source": "homebrew"
+      },
+      {
+        "ecosystem": "npm",
+        "name": "example-lint",
+        "version": "2.0.0",
+        "latest_version": "2.1.0",
+        "source": "npm:global"
+      }
+    ],
+    "errors": [],
+    "inventory": []
+  },
+  "skill_repos": {
+    "mode": "online",
+    "stats": {
+      "total_unique_repos": 2,
+      "queried": 2,
+      "checked": 2,
+      "ok": 2,
+      "not_found": 0,
+      "rate_limited": 0,
+      "error": 0,
+      "disabled": 0,
+      "archived": 0,
+      "transferred": 0,
+      "high": 0,
+      "moderate": 1,
+      "low": 0,
+      "very_low": 1
+    },
+    "coverage_notes": [
+      "Checked 2 of 2 unique GitHub repositories (max_repos=50)."
+    ],
+    "errors": [],
+    "repos": {
+      "example-org/example-skill": {
+        "status": "ok",
+        "full_name": "example-org/example-skill",
+        "stars": 420,
+        "trust_tier": "moderate",
+        "archived": false,
+        "disabled": false
+      },
+      "example-person/helper-tools": {
+        "status": "ok",
+        "full_name": "example-person/helper-tools",
+        "stars": 3,
+        "trust_tier": "very_low",
+        "archived": false,
+        "disabled": false
+      }
+    }
+  },
+  "diff": {
+    "previous_scan_time": "2026-12-10 08:00:00",
+    "previous_version": "2.7.0",
+    "has_changes": true,
+    "baseline_changes": {},
+    "new_findings": [
+      {
+        "severity": "medium",
+        "check": "toolchain",
+        "code": "skill_repo_very_low_trust",
+        "title": "Agent Skill repository has very few GitHub stars (review before trusting)",
+        "path": "/Users/alice/.agents/skills/helper-tools/SKILL.md"
+      }
+    ],
+    "resolved_findings": [],
+    "inventory_changes": {
+      "packages": {
+        "added": [
+          "Homebrew:example-cli==1.2.3"
+        ],
+        "removed": []
+      }
+    }
+  },
+  "snapshot": {
+    "baseline": {
+      "sip": "enabled",
+      "gatekeeper": "enabled",
+      "filevault": "on",
+      "firewall": "enabled",
+      "xprotect": "5380",
+      "auto_login_enabled": false,
+      "active_proxies": {}
+    },
+    "launchd_services": [
+      "/Users/alice/Library/LaunchAgents/com.example.updater.agent.plist -> /Applications/Example Updater.app/Contents/MacOS/ExampleUpdater"
+    ],
+    "privileged_helpers": [
+      "/Library/PrivilegedHelperTools/com.example.updater.helper"
+    ],
+    "authorization_plugins": [],
+    "system_extensions": [
+      "com.example.vpn.network-extension (ABCDE12345)"
+    ],
+    "managed_preferences": [],
+    "agent_entries": [
+      "mcp:example (claude) -> npx example-mcp@1.0.0"
+    ],
+    "dev_tools": [
+      "example-cli: /opt/homebrew/bin/example-cli [ok]"
+    ],
+    "agent_skills": [
+      "example-ci-skill: /Users/alice/.claude/skills/example-ci-skill [git_config:example-org/example-skill]",
+      "helper-tools: /Users/alice/.agents/skills/helper-tools [frontmatter:example-person/helper-tools]"
+    ],
+    "packages": [
+      "Homebrew:example-cli==1.2.3",
+      "npm:example-lint==2.0.0"
+    ]
+  }
+}

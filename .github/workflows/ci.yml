@@ -14,12 +14,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test-renderer-py38:
+    name: Renderer (Python 3.8, ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.8
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+
+      - name: Syntax check renderer & its tests
+        run: python3 -m py_compile scripts/scan.py scripts/render_report.py tests/test_render_report.py
+
+      - name: Run renderer unit tests on Python 3.8
+        run: python3 -m unittest discover -s tests -p 'test_render_report.py' -v
+
+      - name: Verify report-example regeneration, determinism & HTML byte ceiling
+        run: |
+          python3 scripts/render_report.py \
+            --scan-json tests/fixtures/report_example_scan.json \
+            --triage-json tests/fixtures/report_example_triage.json \
+            --format html --lang en \
+            --title 'macOS Security Scan Report (Anonymized Example)' \
+            --output /tmp/ci-example.html
+          cmp report-example.html /tmp/ci-example.html
+          python3 -c 'import os; n = os.path.getsize("/tmp/ci-example.html"); assert n < 500 * 1024, n'
+          rm -f /tmp/ci-example.html
+
   test-macos:
     name: macOS (Python ${{ matrix.python-version }})
     runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
+        # Python 3.8 remains the supported minimum for the stdlib-only scripts,
+        # but macOS arm64 runners do not provide prebuilt Python 3.8 actions.
         python-version: ["3.10", "3.12", "3.13"]
     steps:
       - name: Checkout repository
@@ -31,16 +63,44 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Syntax check
-        run: python3 -m py_compile scripts/scan.py scripts/packages.py scripts/skill_repos.py tests/test_scan.py tests/test_packages.py tests/test_skill_repos.py
+        run: python3 -m py_compile scripts/scan.py scripts/packages.py scripts/skill_repos.py scripts/render_report.py tests/test_scan.py tests/test_packages.py tests/test_skill_repos.py tests/test_render_report.py
 
-      - name: Run unit tests & AST privacy audit
+      - name: Run unit tests, AST privacy audits & renderer contracts
         run: python3 -m unittest discover -s tests -v
 
-      - name: Smoke test full-scan default, opt-out scan, and --diff
+      - name: Render fixture reports (both formats/languages), verify determinism, size & generated example
+        run: |
+          python3 scripts/render_report.py \
+            --scan-json tests/fixtures/report_example_scan.json \
+            --triage-json tests/fixtures/report_example_triage.json \
+            --format html --lang en \
+            --title 'macOS Security Scan Report (Anonymized Example)' \
+            --output /tmp/ci-example.html
+          cmp report-example.html /tmp/ci-example.html
+          for lang in en zh-TW; do
+            triage=""
+            if [ "$lang" = "en" ]; then
+              triage="--triage-json tests/fixtures/report_example_triage.json"
+            fi
+            python3 scripts/render_report.py --scan-json tests/fixtures/report_example_scan.json $triage --format html --lang "$lang" --output "/tmp/ci-$lang-1.html"
+            python3 scripts/render_report.py --scan-json tests/fixtures/report_example_scan.json $triage --format html --lang "$lang" --output "/tmp/ci-$lang-2.html"
+            cmp "/tmp/ci-$lang-1.html" "/tmp/ci-$lang-2.html"
+            python3 -c 'import os, sys; n = os.path.getsize(sys.argv[1]); assert n < 500 * 1024, (sys.argv[1], n)' "/tmp/ci-$lang-1.html"
+            python3 scripts/render_report.py --scan-json tests/fixtures/report_example_scan.json $triage --format markdown --lang "$lang" --output "/tmp/ci-$lang-1.md"
+            python3 scripts/render_report.py --scan-json tests/fixtures/report_example_scan.json $triage --format markdown --lang "$lang" --output "/tmp/ci-$lang-2.md"
+            cmp "/tmp/ci-$lang-1.md" "/tmp/ci-$lang-2.md"
+          done
+          rm -f /tmp/ci-*.html /tmp/ci-*.md
+
+      - name: Smoke test full-scan default, opt-out scan, --diff & renderer pipeline
         run: |
           python3 scripts/scan.py --strict-privacy --no-auto-timeline --format json > /tmp/ci-baseline.json
           python3 -c 'import json; d = json.load(open("/tmp/ci-baseline.json")); m = d["meta"]; assert m["strict_privacy"] is True; assert m["deep"] is True; assert m["packages"] is True and m["packages_mode"] == "strict-privacy-offline"; assert m["skill_repos"] is True and m["skill_repos_mode"] == "strict-privacy-offline"; assert "package_network_queries" in m["skipped_tier2"]; assert "skill_repo_network_queries" in m["skipped_tier2"]; assert d["packages"]["mode"] == "strict-privacy-offline"; assert d["skill_repos"]["mode"] == "strict-privacy-offline"; assert "snapshot" in d'
+          python3 scripts/render_report.py --scan-json /tmp/ci-baseline.json --format html --lang en --output /tmp/ci-smoke.html
+          python3 -c 'import os; n = os.path.getsize("/tmp/ci-smoke.html"); assert 0 < n < 500 * 1024, n'
+          python3 scripts/render_report.py --scan-json /tmp/ci-baseline.json --format markdown --lang zh-TW > /tmp/ci-smoke.md
+          test -s /tmp/ci-smoke.md
           python3 scripts/scan.py --strict-privacy --no-deep --no-packages --no-skill-repos --no-auto-timeline --format json > /tmp/ci-optout.json
           python3 -c 'import json; d = json.load(open("/tmp/ci-optout.json")); m = d["meta"]; assert m["deep"] is False; assert "packages" not in d and "packages" not in m; assert "skill_repos" not in d and "skill_repos" not in m'
           python3 scripts/scan.py --strict-privacy --no-auto-timeline --diff /tmp/ci-baseline.json
-          rm -f /tmp/ci-baseline.json /tmp/ci-optout.json
+          rm -f /tmp/ci-baseline.json /tmp/ci-optout.json /tmp/ci-smoke.html /tmp/ci-smoke.md

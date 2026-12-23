@@ -3,499 +3,157 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>macOS Security Scan Report (Example)</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; base-uri 'none'; form-action 'none'">
+<title>macOS Security Scan Report (Anonymized Example)</title>
 <style>
-  *, *::before, *::after { box-sizing: border-box; }
-  html, body {
-    margin: 0;
-    padding: 0;
-    background: var(--background, #ffffff);
-    color: var(--foreground, #171717);
-    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-    font-size: 14px;
-    line-height: 1.5;
-  }
-  .mono {
-    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-size: 12.5px;
-  }
-  .wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    max-width: 960px;
-    margin: 24px auto;
-    padding: 0 16px;
-  }
-  .header {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
-    padding-bottom: 12px;
-    border-bottom: 1px solid var(--border, #e5e7eb);
-  }
-  .title {
-    margin: 0;
-    font-size: 18px;
-    font-weight: 600;
-  }
-  .meta {
-    margin: 4px 0 0;
-    font-size: 12.5px;
-    color: var(--muted-foreground, #6b7280);
-  }
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 3px 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-    border: 1px solid var(--border, #e5e7eb);
-    white-space: nowrap;
-  }
-  .badge-ok {
-    background: color-mix(in srgb, var(--chart-2, #16a34a) 14%, transparent);
-    color: var(--chart-2, #15803d);
-    border-color: color-mix(in srgb, var(--chart-2, #16a34a) 35%, transparent);
-  }
-  .badge-med {
-    background: color-mix(in srgb, var(--chart-3, #d97706) 14%, transparent);
-    color: var(--chart-3, #b45309);
-    border-color: color-mix(in srgb, var(--chart-3, #d97706) 35%, transparent);
-  }
-  .badge-low {
-    background: var(--muted, #f3f4f6);
-    color: var(--muted-foreground, #4b5563);
-    border-color: var(--border, #e5e7eb);
-  }
-  .badge-high {
-    background: color-mix(in srgb, var(--destructive, #dc2626) 14%, transparent);
-    color: var(--destructive, #b91c1c);
-    border-color: color-mix(in srgb, var(--destructive, #dc2626) 35%, transparent);
-  }
-  .kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-    gap: 10px;
-  }
-  .kpi {
-    background: var(--card, #f9fafb);
-    color: var(--card-foreground, #171717);
-    border: 1px solid var(--border, #e5e7eb);
-    border-radius: var(--radius, 8px);
-    padding: 12px 14px;
-  }
-  .kpi-label {
-    font-size: 11.5px;
-    color: var(--muted-foreground, #6b7280);
-    margin-bottom: 4px;
-  }
-  .kpi-val {
-    font-size: 20px;
-    font-weight: 700;
-    line-height: 1.2;
-  }
-  .kpi-sub {
-    font-size: 11.5px;
-    color: var(--muted-foreground, #6b7280);
-    margin-top: 2px;
-  }
-  .section {
-    background: var(--card, #ffffff);
-    color: var(--card-foreground, #171717);
-    border: 1px solid var(--border, #e5e7eb);
-    border-radius: var(--radius, 8px);
-    padding: 16px;
-  }
-  .section h2 {
-    margin: 0 0 10px;
-    font-size: 14.5px;
-    font-weight: 600;
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-  }
-  th, td {
-    text-align: left;
-    padding: 7px 10px;
-    border-bottom: 1px solid var(--border, #e5e7eb);
-    vertical-align: top;
-  }
-  th {
-    font-weight: 600;
-    color: var(--muted-foreground, #6b7280);
-    font-size: 12px;
-  }
-  tr:last-child td { border-bottom: none; }
-  .finding {
-    border: 1px solid var(--border, #e5e7eb);
-    border-radius: var(--radius, 8px);
-    padding: 12px 14px;
-    margin-bottom: 10px;
-    background: var(--background, #ffffff);
-  }
-  .finding:last-child { margin-bottom: 0; }
-  .finding-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 6px;
-  }
-  .finding-title {
-    font-weight: 600;
-    font-size: 13.5px;
-  }
-  .finding-grid {
-    display: grid;
-    grid-template-columns: 88px 1fr;
-    gap: 4px 10px;
-    font-size: 12.5px;
-  }
-  .finding-k {
-    color: var(--muted-foreground, #6b7280);
-    font-weight: 500;
-  }
-  .finding-v {
-    word-break: break-word;
-  }
-  details summary {
-    cursor: pointer;
-    font-weight: 600;
-    font-size: 13.5px;
-    padding: 4px 0;
-    list-style: revert;
-  }
-  details summary:hover {
-    color: var(--primary, #2563eb);
-  }
-  .low-list {
-    margin: 10px 0 0;
-    padding: 0;
-    list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .low-item {
-    border-top: 1px solid var(--border, #e5e7eb);
-    padding-top: 8px;
-    font-size: 12.5px;
-  }
-  .low-item:first-child { border-top: none; padding-top: 0; }
-  .coverage-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 16px;
-    font-size: 12.5px;
-    color: var(--muted-foreground, #6b7280);
-  }
-  .coverage-row strong {
-    color: var(--foreground, #171717);
-  }
-  a {
-    color: var(--primary, #2563eb);
-    text-decoration: none;
-  }
-  a:hover { text-decoration: underline; }
-  .toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 12px;
-  }
-  .pills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .pill {
-    cursor: pointer;
-    border: 1px solid var(--border, #e5e7eb);
-    background: var(--background, #ffffff);
-    color: var(--muted-foreground, #4b5563);
-    border-radius: 999px;
-    padding: 3px 10px;
-    font-size: 12px;
-    font-weight: 600;
-    font-family: inherit;
-  }
-  .pill[aria-pressed="true"] {
-    background: var(--foreground, #171717);
-    color: var(--background, #ffffff);
-    border-color: var(--foreground, #171717);
-  }
-  .search {
-    border: 1px solid var(--border, #e5e7eb);
-    background: var(--background, #ffffff);
-    color: var(--foreground, #171717);
-    border-radius: var(--radius, 8px);
-    padding: 4px 10px;
-    font-size: 12.5px;
-    min-width: 200px;
-    font-family: inherit;
-  }
-  .path-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    max-width: 100%;
-  }
-  .copy-btn {
-    cursor: pointer;
-    border: 1px solid var(--border, #e5e7eb);
-    background: var(--muted, #f3f4f6);
-    color: var(--muted-foreground, #4b5563);
-    border-radius: 4px;
-    padding: 1px 6px;
-    font-size: 11px;
-    font-family: inherit;
-    line-height: 1.4;
-    white-space: nowrap;
-  }
-  .copy-btn:hover {
-    color: var(--foreground, #171717);
-    border-color: var(--foreground, #171717);
-  }
-  .empty-note {
-    display: none;
-    font-size: 12.5px;
-    color: var(--muted-foreground, #6b7280);
-    padding: 8px 2px;
-  }
-  .hidden { display: none !important; }
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--background,#ffffff);color:var(--foreground,#171717);font-family:var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);font-size:14px;line-height:1.5}
+[hidden]{display:none!important}
+.mono{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px}
+.report{display:flex;flex-direction:column;gap:14px}
+.report-header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--border,#e5e7eb)}
+.title-block{min-width:0}
+.title{margin:0;font-size:19px;font-weight:650;overflow-wrap:anywhere}
+.meta{margin:6px 0 0;color:var(--muted-foreground,#6b7280);overflow-wrap:anywhere}
+.verdict-block{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
+.badge{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;border:1px solid var(--border,#e5e7eb);background:var(--muted,#f3f4f6);color:var(--muted-foreground,#4b5563);font-size:11.5px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
+.badge-high{color:var(--destructive,#b91c1c);border-color:var(--destructive,#b91c1c)}
+.badge-medium{color:var(--chart-3,#b45309);border-color:var(--chart-3,#b45309)}
+.badge-low{color:var(--muted-foreground,#4b5563)}
+.verdict-clean{color:var(--chart-2,#15803d);border-color:var(--chart-2,#15803d)}
+.verdict-review{color:var(--chart-3,#b45309);border-color:var(--chart-3,#b45309)}
+.verdict-compromised{color:var(--destructive,#b91c1c);border-color:var(--destructive,#b91c1c)}
+.verdict-summary{margin:4px 0 0;font-weight:600;overflow-wrap:anywhere}
+.confidence-reason{margin:0;color:var(--muted-foreground,#6b7280);overflow-wrap:anywhere}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.kpi{background:var(--card,#f9fafb);color:var(--card-foreground,#171717);border:1px solid var(--border,#e5e7eb);border-radius:var(--radius,8px);padding:16px}
+.kpi-label{font-size:11.5px;color:var(--muted-foreground,#6b7280);margin-bottom:4px}
+.kpi-value{font-size:22px;font-weight:750;line-height:1.2}
+.kpi-high .kpi-value{color:var(--destructive,#b91c1c)}
+.kpi-medium .kpi-value{color:var(--chart-3,#b45309)}
+.kpi-low .kpi-value{color:var(--muted-foreground,#4b5563)}
+.coverage-strip{background:var(--card,#f9fafb);color:var(--card-foreground,#171717);border:1px solid var(--border,#e5e7eb);border-radius:var(--radius,8px);padding:16px}
+.coverage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px 14px}
+.coverage-item{min-width:0}
+.coverage-label{display:block;font-size:11px;color:var(--muted-foreground,#6b7280)}
+.coverage-value{display:block;overflow-wrap:anywhere;font-weight:600}
+.section{background:var(--card,#ffffff);color:var(--card-foreground,#171717);border:1px solid var(--border,#e5e7eb);border-radius:var(--radius,8px);padding:16px}
+.section h2{margin:0 0 12px;font-size:15px;font-weight:650;overflow-wrap:anywhere}
+.section h3{margin:14px 0 8px;font-size:13.5px;font-weight:650}
+.table-wrap{width:100%;overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;vertical-align:top;padding:7px 9px;border-bottom:1px solid var(--border,#e5e7eb);overflow-wrap:anywhere}
+th{color:var(--muted-foreground,#6b7280);font-size:11.5px;font-weight:650;white-space:nowrap}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px}
+.pills{display:flex;flex-wrap:wrap;gap:6px}
+.pill,.copy-btn{font:inherit;font-size:12px;font-weight:600;cursor:pointer;border:1px solid var(--border,#e5e7eb);border-radius:calc(var(--radius,8px) * .75);background:var(--secondary,#f3f4f6);color:var(--secondary-foreground,#171717);padding:5px 10px}
+.pill:hover,.copy-btn:hover{background:var(--accent,#f3f4f6);color:var(--accent-foreground,#171717)}
+.pill[aria-pressed="true"]{border-color:var(--primary,#171717);background:var(--primary,#171717);color:var(--primary-foreground,#ffffff)}
+.search{font:inherit;font-size:12.5px;min-width:220px;flex:1 1 220px;max-width:100%;padding:6px 10px;border:1px solid var(--input,#d1d5db);border-radius:calc(var(--radius,8px) * .75);background:var(--background,#ffffff);color:var(--foreground,#171717)}
+.search:focus{outline:2px solid var(--ring,#2563eb);outline-offset:1px}
+.notes{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
+.note{margin:0;color:var(--muted-foreground,#6b7280);font-size:12.5px;overflow-wrap:anywhere}
+.finding-list{display:flex;flex-direction:column;gap:10px}
+.finding{background:var(--card,#ffffff);color:var(--card-foreground,#171717);border:1px solid var(--border,#e5e7eb);border-radius:var(--radius,8px);padding:16px}
+.finding-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:6px}
+.finding-title{margin:0;font-size:14px;font-weight:650;overflow-wrap:anywhere}
+.path-chip{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%;margin:2px 0 6px}
+.path-text{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;overflow-wrap:anywhere;word-break:break-word}
+.finding-grid{display:grid;grid-template-columns:minmax(110px,180px) 1fr;gap:4px 12px;margin:8px 0 0;font-size:12.5px}
+.finding-grid dt{color:var(--muted-foreground,#6b7280);font-weight:650}
+.finding-grid dd{margin:0;overflow-wrap:anywhere}
+.low-list{margin:0;padding:0 0 0 18px;display:flex;flex-direction:column;gap:10px}
+.low-item{padding:2px 0}
+.low-title{overflow-wrap:anywhere}
+.low-meta{margin:4px 0 0;color:var(--muted-foreground,#6b7280);font-size:12px;overflow-wrap:anywhere}
+.low-text{margin:2px 0 0;font-size:12.5px;overflow-wrap:anywhere}
+details{margin-top:10px}
+summary{cursor:pointer;font-weight:650;padding:6px 0}
+.empty-note,.truncation-note{margin:8px 0 0;color:var(--muted-foreground,#6b7280);font-size:12.5px}
+.truncation-note{font-weight:600}
+.detail-grid{display:grid;grid-template-columns:minmax(120px,200px) 1fr;gap:5px 12px;margin:0;font-size:12.5px}
+.detail-grid dt{color:var(--muted-foreground,#6b7280);font-weight:650}
+.detail-grid dd{margin:0;overflow-wrap:anywhere}
+.copy-status{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media (max-width:640px){.finding-grid,.detail-grid{grid-template-columns:1fr}}
 </style>
 </head>
-<body>
-<div class="wrap">
-  <div class="header">
-    <div>
-      <h1 class="title">macOS Security Scan Report (Anonymized Example)</h1>
-      <p class="meta mono">example-mac.local · macOS 15.x (arm64) · User: demo_user (root=false) · Mode: standard · 2026-01-15 10:30:00</p>
-    </div>
-    <span class="badge badge-ok">No Compromise Detected · Confidence: Medium</span>
-  </div>
-
-  <div class="kpi-grid">
-    <div class="kpi">
-      <div class="kpi-label">HIGH</div>
-      <div class="kpi-val" style="color:var(--chart-2,#15803d)">0</div>
-      <div class="kpi-sub">No stealer/malware indicators</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">MEDIUM</div>
-      <div class="kpi-val" style="color:var(--chart-3,#b45309)">3</div>
-      <div class="kpi-sub">Vendor/tooling/history items</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">LOW</div>
-      <div class="kpi-val">6</div>
-      <div class="kpi-sub">Hygiene notes &amp; vendor quirks</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Credentials Opened</div>
-      <div class="kpi-val" style="color:var(--chart-2,#15803d)">0</div>
-      <div class="kpi-sub">Zero-Secret-Leak</div>
-    </div>
-  </div>
-
-  <div class="section">
-    <h2>Scan Coverage</h2>
-    <div class="coverage-row">
-      <span><strong>Full Disk Access:</strong> No (some ~/Library areas unreadable; confidence rated Medium)</span>
-      <span><strong>Persistence:</strong> 24 plists (5 stubs) + 3 app-bundled, 2 helpers, 6+2 shell</span>
-      <span><strong>Processes:</strong> 620 (54 non-system)</span>
-      <span><strong>Implants/Staging:</strong> 64 ~ dot-entries, 180 staging</span>
-      <span><strong>Shell History:</strong> 1,850 lines</span>
-      <span><strong>Dev/AI:</strong> 28 tools, 12 config files, 24 hooks, 2 MCP servers</span>
-    </div>
-  </div>
-
-  <div class="section">
-    <h2>1. System Security Baseline</h2>
-    <table>
-      <thead>
-        <tr>
-          <th style="width:28%">Control</th>
-          <th style="width:20%">Status</th>
-          <th>Assessment</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr><td>SIP (<span class="mono">csrutil</span>)</td><td><span class="badge badge-ok">Enabled</span></td><td>OK</td></tr>
-        <tr><td>Gatekeeper (<span class="mono">spctl</span>)</td><td><span class="badge badge-ok">Enabled</span></td><td>OK</td></tr>
-        <tr><td>FileVault</td><td><span class="badge badge-ok">On</span></td><td>OK</td></tr>
-        <tr><td>Application Firewall</td><td><span class="badge badge-ok">Enabled</span></td><td>OK</td></tr>
-        <tr><td>XProtect</td><td><span class="badge badge-ok">5300</span></td><td>OK (example version)</td></tr>
-        <tr><td>Managed Browser Policies</td><td><span class="badge badge-low">None</span></td><td>No forced browser policies found in <span class="mono">/Library/Managed Preferences</span></td></tr>
-      </tbody>
-    </table>
-  </div>
-
-  <div class="section" id="findings-section">
-    <h2>2. Findings (Filterable — Assessed as Benign / User History)</h2>
-    <div class="toolbar">
-      <div class="pills" role="group" aria-label="Filter findings by severity">
-        <button class="pill" type="button" data-sev="all" aria-pressed="true">All (9)</button>
-        <button class="pill" type="button" data-sev="high" aria-pressed="false">HIGH (0)</button>
-        <button class="pill" type="button" data-sev="medium" aria-pressed="false">MEDIUM (3)</button>
-        <button class="pill" type="button" data-sev="low" aria-pressed="false">LOW (6)</button>
-      </div>
-      <input class="search" id="finding-search" type="search" placeholder="Filter by path, signer, or keyword…" aria-label="Filter findings">
-    </div>
-
-    <div class="finding" data-sev="medium">
-      <div class="finding-head">
-        <span class="badge badge-med">MEDIUM</span>
-        <span class="finding-title">Third-party security app fails strict sealed-resource verification</span>
-        <span class="path-chip">
-          <a class="mono" href="file:///Library/LaunchAgents/com.vendor.security.agent.plist">com.vendor.security.agent.plist</a>
-          <button class="copy-btn" type="button" data-copy="/Library/LaunchAgents/com.vendor.security.agent.plist">Copy path</button>
-        </span>
-      </div>
-      <div class="finding-grid">
-        <div class="finding-k">Timestamp</div>
-        <div class="finding-v mono">plist created 2025-11-02 09:15:00; modified resource DefaultConfig.plist 2026-01-05 14:20:00</div>
-        <div class="finding-k">Evidence</div>
-        <div class="finding-v mono">Target: /Library/Application Support/VendorSecurity/AgentUI.app/Contents/MacOS/AgentUI · Signer: Developer ID Application: Example Security Inc. (TEAMID0001) · PID 1204 (state=running) · Failing resource: Contents/Resources/DefaultConfig.plist (root:wheel 0644)</div>
-        <div class="finding-k">Assessment</div>
-        <div class="finding-v"><strong>Likely benign vendor update quirk.</strong> The main binary and frameworks pass valid Developer ID verification; only <span class="mono">DefaultConfig.plist</span> was updated without re-sealing. Reinstall or update the vendor app to clear the warning.</div>
-      </div>
-    </div>
-
-    <div class="finding" data-sev="medium">
-      <div class="finding-head">
-        <span class="badge badge-med">MEDIUM</span>
-        <span class="finding-title">System-wide browser External Extension installed outside store</span>
-        <span class="path-chip">
-          <a class="mono" href="file:///Library/Application%20Support/Google/Chrome/External%20Extensions/exampleextensionid.json">exampleextensionid.json</a>
-          <button class="copy-btn" type="button" data-copy="/Library/Application Support/Google/Chrome/External Extensions/exampleextensionid.json">Copy path</button>
-        </span>
-      </div>
-      <div class="finding-grid">
-        <div class="finding-k">Evidence</div>
-        <div class="finding-v mono">update_url: https://clients2.google.com/service/update2/crx (vendor security toolbar installed under /Library/Application Support)</div>
-        <div class="finding-k">Assessment</div>
-        <div class="finding-v"><strong>Likely benign vendor extension.</strong> Matches installed Example Security suite and points to the official Chrome Web Store update endpoint. Verify it is expected.</div>
-      </div>
-    </div>
-
-    <div class="finding" data-sev="medium">
-      <div class="finding-head">
-        <span class="badge badge-med">MEDIUM</span>
-        <span class="finding-title">Shell history: Gatekeeper quarantine bypass</span>
-      </div>
-      <div class="finding-grid">
-        <div class="finding-k">Evidence</div>
-        <div class="finding-v mono">
-          <code>sudo xattr -rd com.apple.quarantine /Applications/ExampleOSS.app</code> (count: 2 across 1 history file)<br>
-          Note: target app is no longer present
-        </div>
-        <div class="finding-k">Assessment</div>
-        <div class="finding-v"><strong>Historical user action.</strong> Manual Gatekeeper quarantine removal for an unsigned/open-source app. No matching recent (14-day) downloads or persistence items found.</div>
-      </div>
-    </div>
-
-    <details id="low-details" style="margin-top:12px">
-      <summary>Low-Priority &amp; Hygiene Notes (6 — click to expand)</summary>
-      <ul class="low-list">
-        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong class="mono">.ses</strong> — <span class="path-chip"><a class="mono" href="file:///private/var/tmp/.ses">/private/var/tmp/.ses</a> <button class="copy-btn" type="button" data-copy="/private/var/tmp/.ses">Copy path</button></span> (51B, root:wheel 0644, 2026-01-02 08:00:00). Metadata only; no shell commands or downloads within ±15m. Common session marker file.</li>
-        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>App bundle in staging folder</strong> — <span class="path-chip"><a class="mono" href="file:///private/tmp/build-out/DemoApp.app">/private/tmp/build-out/DemoApp.app</a> <button class="copy-btn" type="button" data-copy="/private/tmp/build-out/DemoApp.app">Copy path</button></span> (2026-01-10 16:40:00). Valid Developer ID + notarization (stapled): <span class="mono">com.example.demoapp / Example Developer (TEAMID0002)</span>, likely a local build artifact.</li>
-        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>LaunchDaemon wrapper script</strong> — <span class="path-chip"><a class="mono" href="file:///Library/LaunchDaemons/com.example.vpn.plist">com.example.vpn.plist</a> <button class="copy-btn" type="button" data-copy="/Library/LaunchDaemons/com.example.vpn.plist">Copy path</button></span> (2024-05-12). Unsigned <span class="mono">launch.sh</span> only execs a validly signed binary (<span class="mono">Example VPN Inc. (TEAMID0003)</span>); benign vendor pattern.</li>
-        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>Plaintext secret in shell startup</strong> — <span class="path-chip"><a class="mono" href="file:///Users/demo_user/.zshrc">/Users/demo_user/.zshrc:14</a> <button class="copy-btn" type="button" data-copy="/Users/demo_user/.zshrc">Copy path</button></span> exports <span class="mono">EXAMPLE_API_KEY</span> (value not read or printed). Consider moving it to macOS Keychain or a secret manager.</li>
-        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>Self-updating vendor apps</strong> — <span class="mono">ExampleLauncher</span> / <span class="mono">Helper</span> retain valid Developer ID signatures despite modified sealed resources after auto-updates.</li>
-        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>Unexpanded PATH entry</strong> — <span class="mono">~/.local/bin</span> (position 12). Unexpanded <span class="mono">~</span> resolves relative to cwd; prefer <span class="mono">$HOME/.local/bin</span>.</li>
-      </ul>
-    </details>
-    <p class="empty-note" id="empty-note">No findings match the current filter.</p>
-  </div>
-
-  <div class="section">
-    <h2>3. Timeline &amp; Recent Context (Last 14 Days)</h2>
-    <table>
-      <tbody>
-        <tr><td style="width:28%"><strong>Suspected Compromise Time</strong></td><td>None identified</td></tr>
-        <tr><td><strong>New Persistence Items (14d)</strong></td><td>0</td></tr>
-        <tr><td><strong>Installer Downloads (QuarantineEventsV2)</strong></td><td>0</td></tr>
-        <tr><td><strong>Dev Toolchain Verification</strong></td><td>28 verified (0 flagged; 4 expected ad-hoc; 8 package-manager scripts)</td></tr>
-        <tr><td><strong>AI Agent Config Audit</strong></td><td>12 config files, 24 hooks/statuslines, 2 MCP servers (0 unpinned auto-fetch npx/uvx)</td></tr>
-      </tbody>
-    </table>
-  </div>
-</div>
+<body data-label-copy="Copy path" data-label-copied="Copied" data-label-copy-failed="Copy failed">
+<main id="security-report" class="report" data-report-schema="1">
+<header id="report-header" class="report-header"><div class="title-block"><h1 class="title">macOS Security Scan Report (Anonymized Example)</h1><p class="meta mono">Scanner v2.7.0 · Scan Time 2026-12-20 10:15:00 · Duration 6.4s · Hostname workstation.local · macOS 15.4 (arm64) · User alice (root: No) · Privacy: standard</p></div><div class="verdict-block"><span class="badge verdict verdict-clean">No Compromise Detected</span><span class="badge confidence">Confidence: High</span><p class="verdict-summary">All flagged items match expected vendor updater behavior and a personal Agent Skill with no malicious indicators.</p><p class="confidence-reason">Full Disk Access was available, all checks completed without errors, and the sealed-resource warning matches a known self-updating vendor bundle.</p></div></header><section id="kpis" class="kpi-grid" aria-label="Scan Coverage"><div class="kpi kpi-high"><div class="kpi-label">HIGH</div><div class="kpi-value">0</div></div><div class="kpi kpi-medium"><div class="kpi-label">MEDIUM</div><div class="kpi-value">2</div></div><div class="kpi kpi-low"><div class="kpi-label">LOW</div><div class="kpi-value">3</div></div><div class="kpi kpi-credentials"><div class="kpi-label">Credentials Opened</div><div class="kpi-value">0</div></div></section><section id="coverage" class="coverage-strip"><div class="coverage-grid"><div class="coverage-item"><span class="coverage-label">Privacy Mode</span><span class="coverage-value">standard</span></div><div class="coverage-item"><span class="coverage-label">Deep Scan</span><span class="coverage-value">Yes</span></div><div class="coverage-item"><span class="coverage-label">Packages</span><span class="coverage-value">online</span></div><div class="coverage-item"><span class="coverage-label">Skill Repos</span><span class="coverage-value">online</span></div><div class="coverage-item"><span class="coverage-label">Full Disk Access</span><span class="coverage-value">Yes</span></div><div class="coverage-item"><span class="coverage-label">Root</span><span class="coverage-value">No</span></div><div class="coverage-item"><span class="coverage-label">Since Days</span><span class="coverage-value">14</span></div><div class="coverage-item"><span class="coverage-label">Credential Paths Refused</span><span class="coverage-value">2</span></div><div class="coverage-item"><span class="coverage-label">Skipped Tier-2 Items</span><span class="coverage-value">0</span></div><div class="coverage-item"><span class="coverage-label">Persistence Items</span><span class="coverage-value">29</span></div><div class="coverage-item"><span class="coverage-label">Staging Entries</span><span class="coverage-value">53</span></div><div class="coverage-item"><span class="coverage-label">Processes</span><span class="coverage-value">410</span></div><div class="coverage-item"><span class="coverage-label">History Lines</span><span class="coverage-value">240</span></div><div class="coverage-item"><span class="coverage-label">Dev Tools</span><span class="coverage-value">40</span></div><div class="coverage-item"><span class="coverage-label">Agent Hooks</span><span class="coverage-value">24</span></div><div class="coverage-item"><span class="coverage-label">MCP Servers</span><span class="coverage-value">2</span></div><div class="coverage-item"><span class="coverage-label">Agent Skills</span><span class="coverage-value">3</span></div><div class="coverage-item"><span class="coverage-label">Check Errors</span><span class="coverage-value">0</span></div></div></section><section id="baseline-diff" class="section conditional"><h2>Baseline Diff</h2><p class="meta">Previous Scan Time: 2026-12-10 08:00:00 | Previous Version: 2.7.0</p><h3>New Findings</h3><div class="table-wrap"><table><thead><tr><th>Status</th><th>Check</th><th>Code</th><th>Title</th><th>Path</th></tr></thead><tbody><tr><td>MEDIUM</td><td>toolchain</td><td>skill_repo_very_low_trust</td><td>Agent Skill repository has very few GitHub stars (review before trusting)</td><td>/Users/alice/.agents/skills/helper-tools/SKILL.md</td></tr></tbody></table></div><h3>Inventory Changes</h3><div class="table-wrap"><table><thead><tr><th>Metric</th><th>Added</th><th>Removed</th></tr></thead><tbody><tr><td>Installed packages</td><td>Homebrew:example-cli==1.2.3</td><td>None</td></tr></tbody></table></div></section><section id="section-1-baseline" class="section"><h2>1. System Security Baseline</h2><div class="table-wrap"><table><thead><tr><th>Control</th><th>Status</th><th>Assessment</th></tr></thead><tbody><tr><td>SIP</td><td>Enabled</td><td>OK</td></tr><tr><td>Gatekeeper</td><td>Enabled</td><td>OK</td></tr><tr><td>FileVault</td><td>On</td><td>OK</td></tr><tr><td>Application Firewall</td><td>Enabled</td><td>OK</td></tr><tr><td>XProtect</td><td>5380</td><td>OK</td></tr><tr><td>Auto-Login</td><td>Disabled</td><td>OK</td></tr><tr><td>Managed Browser Policies</td><td>None</td><td>OK</td></tr><tr><td>Active System Proxies</td><td>None</td><td>OK</td></tr><tr><td>Custom Admin Trust Root CAs</td><td>1</td><td>Review</td></tr><tr><td>Active System/Network Extensions</td><td>1 — Example VPN Network Extension</td><td>Review</td></tr></tbody></table></div></section><section id="section-2-findings" class="section"><h2>2. Findings</h2><div class="toolbar"><div class="pills" role="group" aria-label="All"><button class="pill" type="button" data-severity="ALL" aria-pressed="true">All (5)</button><button class="pill" type="button" data-severity="HIGH" aria-pressed="false">HIGH (0)</button><button class="pill" type="button" data-severity="MEDIUM" aria-pressed="false">MEDIUM (2)</button><button class="pill" type="button" data-severity="LOW" aria-pressed="false">LOW (3)</button></div><input id="finding-search" class="search" type="search" aria-label="Filter by path, signer, code, or keyword…" placeholder="Filter by path, signer, code, or keyword…"></div><div id="triage-warnings" class="notes"></div><div id="priority-findings" class="finding-list"><article class="finding" data-severity="MEDIUM" data-finding-key="f_94bdf1937b22135220a12af834b2c6f6798de5a47f970b59e0ddfd64bf7da3b7"><div class="finding-head"><span class="badge badge-medium">MEDIUM</span><h3 class="finding-title">Service binary fails strict signature verification (tampered bundle or broken update)</h3></div><span class="path-chip"><code class="path-text">/Library/LaunchAgents/com.example.updater.agent.plist</code><button class="copy-btn" type="button" data-copy="/Library/LaunchAgents/com.example.updater.agent.plist" aria-label="Copy path">Copy path</button></span><dl class="finding-grid"><dt>Check</dt><dd>persistence</dd><dt>Code</dt><dd>launchd_invalid_signature</dd><dt>Timestamp</dt><dd>2026-12-18 09:30:00 (created)</dd><dt>Evidence</dt><dd>error: a sealed resource is missing or invalid; label: com.example.updater.agent; launchctl: loaded state=running pid=4242 runs=1 last_exit=(never exited); signer: Example Software, Inc. (ABCDE12345); target: /Applications/Example Updater.app/Contents/MacOS/ExampleUpdater</dd><dt>Disposition</dt><dd>Likely Benign</dd><dt>Triage Assessment</dt><dd>Sealed-resource warning is consistent with a known self-updating vendor updater bundle signed by Example Software, Inc.; the binary is not in a staging path and retains a valid Developer ID authority.</dd><dt>Recommended Action</dt><dd>Reinstall the signed Example Updater bundle from the vendor and re-run the scan to confirm strict signature verification passes.</dd></dl></article><article class="finding" data-severity="MEDIUM" data-finding-key="f_ec8bde05bf813bf1a5957678ab81ec2e7941b2e12935e0b657178c0b0edcd88d"><div class="finding-head"><span class="badge badge-medium">MEDIUM</span><h3 class="finding-title">Agent Skill repository has very few GitHub stars (review before trusting)</h3></div><span class="path-chip"><code class="path-text">/Users/alice/.agents/skills/helper-tools/SKILL.md</code><button class="copy-btn" type="button" data-copy="/Users/alice/.agents/skills/helper-tools/SKILL.md" aria-label="Copy path">Copy path</button></span><dl class="finding-grid"><dt>Check</dt><dd>toolchain</dd><dt>Code</dt><dd>skill_repo_very_low_trust</dd><dt>Timestamp</dt><dd>N/A</dd><dt>Evidence</dt><dd>repo: example-person/helper-tools; stars: 3; status: ok; trust_tier: very_low</dd><dt>Disposition</dt><dd>Likely Benign</dd><dt>Triage Assessment</dt><dd>Personal Agent Skill has few GitHub stars, which is a review-priority signal rather than proof of malware; scripts only read local status files and contain no download-exec or credential patterns.</dd><dt>Recommended Action</dt><dd>Keep the Skill local or pin it to a reviewed commit before enabling it in other workspaces.</dd></dl></article></div><details id="low-details"><summary>LOW Hygiene Notes (3)</summary><ul class="low-list"><li class="low-item" data-severity="LOW" data-finding-key="f_e8496f83166e0ea96af69b723ec6a981b41d7a5bb93468a1fb0a51d45db06c60"><div class="finding-head"><span class="badge badge-low">LOW</span><strong class="low-title">Custom Admin Trust Settings certificates present (1 — verify MDM/local dev CA)</strong></div><p class="low-meta">Check: baseline | Code: custom_admin_root_ca | Timestamp: N/A | Disposition: Benign</p><p class="low-text">Evidence: certificates: [&quot;Example Local Dev Root CA&quot;] — Local development root CA was intentionally installed for local HTTPS testing and is not a public interception certificate.</p></li><li class="low-item" data-severity="LOW" data-finding-key="f_fc2e2703244342a73d4f4f2af695c77410b8a64534ad01a7a9f6872b881fcfdd"><div class="finding-head"><span class="badge badge-low">LOW</span><strong class="low-title">Outdated package available</strong></div><p class="low-meta">Check: packages | Code: package_outdated | Timestamp: N/A | Disposition: Informational</p><p class="low-text">Evidence: ecosystem: Homebrew; installed: 1.2.3; latest: 1.3.0; name: example-cli — Routine version update for a command-line utility with no known vulnerabilities reported by OSV.dev.</p></li><li class="low-item" data-severity="LOW" data-finding-key="f_d74a9cb5b3dd70de7e7ba921aba348c6659c3c058a445d22e380e4064b6f3dec"><div class="finding-head"><span class="badge badge-low">LOW</span><strong class="low-title">Crontab entry</strong></div><p class="low-meta">Check: persistence | Code: crontab_entry | Timestamp: N/A | Disposition: Benign</p><p class="low-text">Evidence: line: 0 3 * * * /usr/local/bin/example-backup — Expected nightly backup job referencing a script in /usr/local/bin with no network exfiltration or credential access.</p></li></ul></details><p id="finding-empty" class="empty-note" hidden>No findings match the current filter.</p><p id="finding-truncation" class="truncation-note"></p></section><section id="section-3-skills" class="section"><h2>3. Agent Skills &amp; GitHub Provenance</h2><p class="note"><strong>Mode:</strong> online</p><p class="note">Checked 2 of 2 unique GitHub repositories (max_repos=50).</p><div class="table-wrap"><table><thead><tr><th>Skill</th><th>Canonical Path</th><th>GitHub Repo</th><th>Trust / Status</th><th>Script / SKILL.md Verdict</th></tr></thead><tbody><tr><td>helper-tools</td><td><code>/Users/alice/.agents/skills/helper-tools</code></td><td>example-person/helper-tools</td><td>3 stars, very low, ok</td><td>flagged — 1 findings, 1 scripts, 0 binaries — skill_repo_very_low_trust</td></tr><tr><td>example-ci-skill</td><td><code>/Users/alice/.claude/skills/example-ci-skill</code></td><td>example-org/example-skill</td><td>420 stars, moderate, ok</td><td>clean — 0 findings, 1 scripts, 0 binaries</td></tr><tr><td>builtin-notes</td><td><code>/Applications/Example.app/Contents/Resources/skills/builtin-notes</code></td><td>builtin</td><td>N/A</td><td>clean — 0 findings, 0 scripts, 0 binaries</td></tr></tbody></table></div><p class="truncation-note"></p></section><section id="section-4-packages" class="section"><h2>4. Package Inventory &amp; Updates</h2><div class="table-wrap"><table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody><tr><td>Mode</td><td>online</td></tr><tr><td>Installed</td><td>324</td></tr><tr><td>Vulnerabilities</td><td>0</td></tr><tr><td>Outdated</td><td>2</td></tr><tr><td>Deprecated</td><td>1</td></tr><tr><td>Disabled</td><td>0</td></tr><tr><td>Pending macOS Updates</td><td>1</td></tr><tr><td>OSV Details Truncated</td><td>0</td></tr></tbody></table></div><h3>Ecosystem</h3><div class="table-wrap"><table><thead><tr><th>Ecosystem</th><th>Installed</th><th>Outdated</th><th>Vulnerabilities</th><th>Deprecated</th><th>Disabled</th><th>Truncated</th></tr></thead><tbody><tr><td>Homebrew</td><td>60</td><td>1</td><td>0</td><td>1</td><td>0</td><td>0</td></tr><tr><td>PyPI</td><td>90</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr><tr><td>npm</td><td>12</td><td>1</td><td>0</td><td>0</td><td>0</td><td>0</td></tr></tbody></table></div><h3>Pending macOS Updates</h3><div class="table-wrap"><table><thead><tr><th>Label</th><th>Title</th><th>Version</th><th>Recommended</th><th>Action</th></tr></thead><tbody><tr><td>macOS Sequoia 15.4.1</td><td>macOS Sequoia 15.4.1</td><td>15.4.1</td><td>Yes</td><td>restart</td></tr></tbody></table></div><h3>Available Updates</h3><div class="table-wrap"><table><thead><tr><th>Ecosystem</th><th>Name</th><th>Version</th><th>Latest Version</th><th>Source</th></tr></thead><tbody><tr><td>Homebrew</td><td>example-cli</td><td>1.2.3</td><td>1.3.0</td><td>homebrew</td></tr><tr><td>npm</td><td>example-lint</td><td>2.0.0</td><td>2.1.0</td><td>npm:global</td></tr></tbody></table></div><p class="note"><strong>Coverage Notes:</strong> Inventory covered Homebrew, npm, and PyPI.</p><p class="note">Homebrew CVEs are not fully indexed by OSV.dev; lifecycle flags and available updates are shown separately.</p></section><section id="section-5-timeline" class="section"><h2>5. Timeline &amp; Recent Context</h2><h3>Context Summary</h3><div class="table-wrap"><table><tbody><tr><td>Suspected Compromise Time</td><td>None identified</td></tr><tr><td>New Persistence Items (14d)</td><td>2</td></tr><tr><td>Installer Downloads (QuarantineEventsV2)</td><td>5 — URL-less browser quarantine events: 1 (Chrome=1)</td></tr><tr><td>Recently Quarantined Apps</td><td>1</td></tr><tr><td>Dev Toolchain Verification</td><td>28 verified (0 flagged; 4 expected ad-hoc; 8 package-manager scripts)</td></tr><tr><td>AI Agent Config Audit</td><td>12 config files, 24 hooks/statuslines, 2 MCP servers (0 unpinned auto-fetch npx/uvx)</td></tr></tbody></table></div><h3>Recent Persistence</h3><div class="table-wrap"><table><thead><tr><th>Path</th><th>Birth Time</th><th>Name</th><th>Signer</th></tr></thead><tbody><tr><td>/Users/alice/Library/LaunchAgents/com.example.sync.agent.plist</td><td>2026-12-17 14:02:00</td><td>com.example.sync.agent</td><td>Example Software, Inc. (ABCDE12345)</td></tr><tr><td>/Users/alice/Library/LaunchAgents/com.example.updater.agent.plist</td><td>2026-12-18 09:28:00</td><td>com.example.updater.agent</td><td>Example Software, Inc. (ABCDE12345)</td></tr></tbody></table></div><h3>Recent Installer Downloads</h3><div class="table-wrap"><table><thead><tr><th>Time</th><th>Agent</th><th>Origin</th><th>Data URL</th></tr></thead><tbody><tr><td>2026-12-16 11:10:00</td><td>Firefox</td><td>https://example.org/tools/example-tool.pkg</td><td>https://example.org/tools/example-tool.pkg</td></tr><tr><td>2026-12-18 09:57:00</td><td>Safari</td><td>https://example.com/downloads/ExampleUpdater.dmg</td><td>https://example.com/downloads/ExampleUpdater.dmg</td></tr></tbody></table></div><h3>Recent Quarantined Apps</h3><div class="table-wrap"><table><thead><tr><th>Name</th><th>Path</th><th>Time</th><th>Agent</th><th>Signer</th></tr></thead><tbody><tr><td>Example Updater.app</td><td>/Applications/Example Updater.app</td><td>2026-12-18 09:57:00</td><td>Safari</td><td>Example Software, Inc. (ABCDE12345)</td></tr></tbody></table></div><details class="timeline-anchor"><summary>±30m Timeline: manual --around 2026-12-18 09:30:00</summary><dl class="detail-grid"><dt>Anchor Time</dt><dd>2026-12-18 09:30:00</dd><dt>Range</dt><dd>2026-12-18 09:00:00 .. 2026-12-18 10:00:00</dd><dt>Reason</dt><dd>manual --around 2026-12-18 09:30:00</dd></dl><h4>Filesystem Events</h4><div class="table-wrap"><table><thead><tr><th>Path</th><th>Type</th><th>Birth Time</th><th>Modified Time</th><th>Agent</th></tr></thead><tbody><tr><td>/Users/alice/Library/LaunchAgents/com.example.updater.agent.plist</td><td>FILE</td><td>2026-12-18 09:28:00</td><td>2026-12-18 09:29:00</td><td></td></tr><tr><td>/Users/alice/Applications/Example Updater.app</td><td>DIR</td><td>2026-12-18 09:55:00</td><td>2026-12-18 09:56:00</td><td>Safari</td></tr></tbody></table></div><h4>History Commands</h4><div class="table-wrap"><table><thead><tr><th>Time</th><th>Command</th></tr></thead><tbody><tr><td>2026-12-18 09:20:00</td><td>example-cli --status</td></tr><tr><td>2026-12-18 09:40:00</td><td>example-cli update --check</td></tr></tbody></table></div><h4>Quarantine Events</h4><div class="table-wrap"><table><thead><tr><th>Time</th><th>Agent</th><th>Origin</th><th>Data URL</th></tr></thead><tbody><tr><td>2026-12-18 09:57:00</td><td>Safari</td><td>https://example.com/downloads/ExampleUpdater.dmg</td><td>https://example.com/downloads/ExampleUpdater.dmg</td></tr></tbody></table></div></details></section><section id="section-6-next-steps" class="section"><h2>6. Recommended Next Steps</h2><p class="note readonly-boundary">Read-Only Scan: 0 files modified, 0 services unloaded, 0 processes killed, and 0 credential files opened. Explicit confirmation is required before remediation.</p><h3>Immediate Remediation</h3><ul><li>Review the Example Updater sealed-resource warning and reinstall the signed bundle if strict verification continues to fail.</li></ul><h3>Credential Rotation</h3><ul><li>No credential rotation is indicated; no credential files were opened and no exfiltration indicators were found.</li></ul><h3>Optional Hardening</h3><ul><li>Remove the local development root CA from Admin Trust Settings after testing.</li><li>Update example-cli to 1.3.0 and example-lint to 2.1.0.</li><li>Save a clean JSON baseline for future --diff comparison.</li></ul></section></main>
+<span id="copy-status" class="copy-status" role="status" aria-live="polite"></span>
 <script>
-(() => {
-  const pills = Array.from(document.querySelectorAll('.pill[data-sev]'));
-  const search = document.getElementById('finding-search');
-  const cards = Array.from(document.querySelectorAll('.finding[data-sev]'));
-  const lowItems = Array.from(document.querySelectorAll('.low-item[data-sev]'));
-  const lowDetails = document.getElementById('low-details');
-  const emptyNote = document.getElementById('empty-note');
-  let activeSev = 'all';
-
-  function applyFilter() {
-    const q = (search.value || '').trim().toLowerCase();
-    let visible = 0;
-    for (const el of cards) {
-      const ok = (activeSev === 'all' || el.dataset.sev === activeSev) && (!q || el.textContent.toLowerCase().includes(q));
-      el.classList.toggle('hidden', !ok);
+(function(){
+  var pills = Array.prototype.slice.call(document.querySelectorAll('.pill[data-severity]'));
+  var search = document.getElementById('finding-search');
+  var cards = Array.prototype.slice.call(document.querySelectorAll('#priority-findings .finding[data-severity]'));
+  var lowItems = Array.prototype.slice.call(document.querySelectorAll('#low-details .low-item[data-severity]'));
+  var lowDetails = document.getElementById('low-details');
+  var empty = document.getElementById('finding-empty');
+  var status = document.getElementById('copy-status');
+  var body = document.body;
+  var active = 'ALL';
+  function apply(){
+    var q = (search && search.value ? search.value : '').trim().toLowerCase();
+    var visible = 0;
+    cards.forEach(function(el){
+      var sev = el.getAttribute('data-severity');
+      var ok = (active === 'ALL' || active === sev) && (!q || (el.textContent || '').toLowerCase().indexOf(q) !== -1);
+      el.hidden = !ok;
       if (ok) visible++;
-    }
-    let lowVisible = 0;
-    for (const el of lowItems) {
-      const ok = (activeSev === 'all' || activeSev === 'low') && (!q || el.textContent.toLowerCase().includes(q));
-      el.classList.toggle('hidden', !ok);
-      if (ok) lowVisible++;
-    }
-    lowDetails.classList.toggle('hidden', lowVisible === 0);
-    if ((activeSev === 'low' || q) && lowVisible > 0) lowDetails.open = true;
-    visible += lowVisible;
-    emptyNote.style.display = visible === 0 ? 'block' : 'none';
-  }
-
-  for (const p of pills) {
-    p.addEventListener('click', () => {
-      activeSev = p.dataset.sev;
-      for (const b of pills) b.setAttribute('aria-pressed', String(b === p));
-      applyFilter();
     });
+    var lowVisible = 0;
+    lowItems.forEach(function(el){
+      var ok = (active === 'ALL' || active === 'LOW') && (!q || (el.textContent || '').toLowerCase().indexOf(q) !== -1);
+      el.hidden = !ok;
+      if (ok) lowVisible++;
+    });
+    if (lowDetails) {
+      lowDetails.hidden = lowVisible === 0;
+      if ((active === 'LOW' || q) && lowVisible > 0) lowDetails.open = true;
+    }
+    if (empty) empty.hidden = (visible + lowVisible) !== 0;
   }
-  search.addEventListener('input', applyFilter);
-
-  document.addEventListener('click', (ev) => {
-    const btn = ev.target.closest('.copy-btn[data-copy]');
+  pills.forEach(function(p){
+    p.addEventListener('click', function(){
+      active = p.getAttribute('data-severity');
+      pills.forEach(function(b){ b.setAttribute('aria-pressed', String(b === p)); });
+      apply();
+    });
+  });
+  if (search) search.addEventListener('input', apply);
+  document.addEventListener('click', function(ev){
+    var target = ev.target;
+    var btn = target && target.closest ? target.closest('.copy-btn[data-copy]') : null;
     if (!btn) return;
-    const text = btn.dataset.copy;
-    const done = () => {
-      const orig = btn.textContent;
-      btn.textContent = 'Copied';
-      setTimeout(() => { btn.textContent = orig; }, 1200);
-    };
+    var text = btn.getAttribute('data-copy');
+    var okLabel = body.getAttribute('data-label-copied');
+    var failLabel = body.getAttribute('data-label-copy-failed');
+    var base = body.getAttribute('data-label-copy');
+    function announce(label){
+      if (status) status.textContent = label;
+      btn.textContent = label;
+      window.setTimeout(function(){ btn.textContent = base; }, 1200);
+    }
+    function fallback(){
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      announce(ok ? okLabel : failLabel);
+    }
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+      navigator.clipboard.writeText(text).then(function(){ announce(okLabel); }, function(){ fallback(); });
     } else {
-      fallbackCopy(text, done);
+      fallback();
     }
   });
-
-  function fallbackCopy(text, cb) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); } catch (_) {}
-    document.body.removeChild(ta);
-    cb();
-  }
 })();
 </script>
 </body>

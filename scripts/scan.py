@@ -108,7 +108,7 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-VERSION = "2.6.1"
+VERSION = "2.7.0"
 
 
 def _resolve_target_user() -> tuple:
@@ -597,11 +597,24 @@ def run_user_cmd(cmd: list, timeout: int = 15) -> tuple:
         return -1, "", str(exc)
 
 
+def finding_key(f: dict) -> str:
+    """Stable deterministic finding identity for triage attachment (no index/time/severity/detail)."""
+    identity = {
+        "check": str(f.get("check") or ""),
+        "code": str(f.get("code") or ""),
+        "path": str(f.get("path") or ""),
+        "title": str(f.get("title") or ""),
+    }
+    blob = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return "f_" + hashlib.sha256(blob).hexdigest()
+
+
 def finding(severity: str, check: str, code: str, title: str, path: Any = None,
             time_epoch: Any = None, time_kind: str = "created", **detail: Any) -> dict:
     f: dict = {"severity": severity, "check": check, "code": code, "title": title}
     if path:
         f["path"] = str(path)
+    f["finding_key"] = finding_key(f)
     if time_epoch:
         f["time"] = fmt_ts(time_epoch)
         f["time_epoch"] = time_epoch
@@ -4843,7 +4856,7 @@ def render_text(report: dict, verbose: bool = False) -> str:
              + (f" + skill-repos({meta.get('skill_repos_mode')})" if meta.get("skill_repos") else ""))
     L.append("")
     L.append("## Summary")
-    L.append(f"- Findings: HIGH {cnt[HIGH]} | MEDIUM {cnt[MEDIUM]} | LOW {cnt[LOW]}")
+    L.append(f"- Findings: HIGH: {cnt[HIGH]} | MEDIUM: {cnt[MEDIUM]} | LOW: {cnt[LOW]}")
     L.append(f"- Baseline: SIP {b['sip']} | Gatekeeper {b['gatekeeper']} | FileVault {b['filevault']} | "
              f"Firewall {b['firewall']} | XProtect {b.get('xprotect')}")
     fda = {True: "yes", False: "no (some ~/Library areas unreadable)", None: "unknown"}[b["full_disk_access"]]
